@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
-set "REMOTE_HOST=root@45.12.238.40"
+set "REMOTE_HOST=root@45.12.237.102"
 set "REMOTE_DIR=/opt/rmgevents"
 set "APP_VERSION="
 for /f "usebackq tokens=1,2 delims==" %%A in ("%~dp0.env") do if "%%A"=="APP_VERSION" set "APP_VERSION=%%B"
