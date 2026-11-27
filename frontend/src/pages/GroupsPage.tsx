@@ -5,7 +5,6 @@ import { useAuth } from "../contexts/AuthContext";
 import { apiClient } from "../services/apiClient";
 import type {
   ApplyGroupTemplateResultDto,
-  ApplyOriginalStructureResultDto,
   GroupTemplateDto,
   GroupTreeDto,
   OrganizationDepartmentTreeItemDto,
@@ -1580,9 +1579,6 @@ export const GroupsPage = () => {
   const formatImportResult = (result: OrganizationImportResultDto) =>
     `Оригинальная структура загружена: отделов ${result.departmentsCreated}, сотрудников ${result.employeesCreated}, виртуальных родителей ${result.generatedParentsCreated}.`;
 
-  const formatApplyResult = (result: ApplyOriginalStructureResultDto) =>
-    `Оригинальная структура применена: создано групп ${result.groupsCreated}, переиспользовано ${result.groupsReused}, переименовано ${result.groupsRenamed}, квоты обновлены ${result.groupsQuotaUpdated}.`;
-
   const formatResetResult = (result: ResetGroupsResultDto) =>
     `Группы сброшены: удалено ${result.groupsDeleted}, гостей перенесено ${result.guestsMoved}, сотрудников перенесено ${result.usersMoved}, квота корня ${result.rootQuota}.`;
 
@@ -1685,26 +1681,6 @@ export const GroupsPage = () => {
     } catch (importError) {
       console.error(importError);
       setError("Не удалось загрузить оригинальную структуру. Проверьте XLSX-файл.");
-    } finally {
-      setStructureLoading(false);
-    }
-  };
-
-  const applyOriginalStructure = async () => {
-    if (!eventId || !canManageOriginalStructure) return;
-
-    setStructureLoading(true);
-    setStructureMessage(null);
-    setStructureWarnings([]);
-    setError(null);
-    try {
-      const result = await apiClient.applyOriginalStructure(eventId);
-      setStructureMessage(formatApplyResult(result));
-      setStructureWarnings(result.warnings);
-      await loadGroups();
-    } catch (applyError) {
-      console.error(applyError);
-      setError("Не удалось применить оригинальную структуру. Убедитесь, что структура загружена.");
     } finally {
       setStructureLoading(false);
     }
@@ -2005,15 +1981,7 @@ export const GroupsPage = () => {
                   onClick={openOriginalStructureFileDialog}
                   disabled={structureLoading}
                 >
-                  {structureLoading ? "Обрабатываем..." : "Загрузить оригинальную структуру"}
-                </button>
-                <button
-                  className="secondary-button original-structure-button"
-                  type="button"
-                  onClick={() => void applyOriginalStructure()}
-                  disabled={structureLoading}
-                >
-                  Применить оригинальную структуру
+                  {structureLoading ? "Обрабатываем..." : "Загрузить орг. структуру"}
                 </button>
               </div>
               {structureMessage && <div className="original-structure-message">{structureMessage}</div>}
@@ -2548,7 +2516,7 @@ export const GroupsPage = () => {
 
           {activeEditTab === "create-user" && (
             hasCreateUserPermission ? (
-              <div className="employee-create-layout group-employee-create-layout">
+              <div className="employee-create-layout employee-create-layout-with-similar">
                 <aside className="organization-picker" aria-label="Оригинальная структура">
                   <div className="organization-picker-header">
                     <strong>Оригинальная структура</strong>
@@ -2610,7 +2578,7 @@ export const GroupsPage = () => {
                   {error && <div className="alert alert-error">{error}</div>}
 
                   <form
-                    className="form employee-form"
+                    id="group-employee-create-form" className="form employee-form"
                     onSubmit={(event) => {
                       event.preventDefault();
                       void createEmployeeInEditingGroup();
@@ -2692,66 +2660,66 @@ export const GroupsPage = () => {
                         <span>Группа</span>
                         <input value={editingGroup.group.name} disabled readOnly />
                       </label>
-                      <div className="similar-employees" aria-live="polite">
-                        <div className="similar-employees-heading">
-                          <strong>Похожие сотрудники</strong>
-                          {similarUsersLoading && <span>Ищем...</span>}
-                        </div>
-                        {similarUsersError ? (
-                          <div className="similar-employees-message error-text">{similarUsersError}</div>
-                        ) : similarUsers.length > 0 ? (
-                          <div className="similar-employees-list">
-                            <div className="similar-employee-row similar-employee-header" aria-hidden="true">
-                              <div className="similar-employee-data">
-                                <span>Логин</span>
-                                <span>ФИО</span>
-                                <span>Email</span>
-                                <span>Мероприятие</span>
-                                <span>Роль</span>
-                                <span>Группа</span>
-                              </div>
-                              <span className="similar-employee-header-action">Действие</span>
-                            </div>
-                            {similarUsers.map((user) => (
-                              <div className="similar-employee-row" key={user.id}>
-                                <div className="similar-employee-data">
-                                  <span>{user.login}</span>
-                                  <span>{[user.surname, user.name, user.additionalName].filter(Boolean).join(" ")}</span>
-                                  <span>{user.email || "—"}</span>
-                                  <span title={user.eventName || undefined}>{user.eventName || "—"}</span>
-                                  <span>{user.roleName || "—"}</span>
-                                  <span>{user.groupName || "—"}</span>
-                                </div>
-                                <button
-                                  className="secondary-button similar-employee-use"
-                                  type="button"
-                                  onClick={() => useSimilarUser(user)}
-                                  disabled={saving || referencesLoading}
-                                >
-                                  Использовать
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="similar-employees-message">
-                            {similarUsersLoading
-                              ? "Поиск по логину, ФИО и email..."
-                              : "Введите не менее двух символов в логине, фамилии, имени или email."}
-                          </div>
-                        )}
-                      </div>
                     </div>
 
-                    <div className="modal-actions">
-                      <button className="secondary-button" type="button" disabled={saving} onClick={closeEditModal}>
-                        Закрыть
-                      </button>
-                      <button className="primary-button" type="submit" disabled={saving || referencesLoading || roles.length === 0}>
-                        {saving ? "Создаём..." : "Создать"}
-                      </button>
-                    </div>
                   </form>
+                </div>
+                <div className="similar-employees" aria-live="polite">
+                  <div className="similar-employees-heading">
+                    <strong>Похожие сотрудники</strong>
+                    {similarUsersLoading && <span>Ищем...</span>}
+                  </div>
+                  {similarUsersError ? (
+                    <div className="similar-employees-message error-text">{similarUsersError}</div>
+                  ) : similarUsers.length > 0 ? (
+                    <div className="similar-employees-list">
+                      <div className="similar-employee-row similar-employee-header" aria-hidden="true">
+                        <div className="similar-employee-data">
+                          <span>Логин</span>
+                          <span>ФИО</span>
+                          <span>Email</span>
+                          <span>Мероприятие</span>
+                          <span>Роль</span>
+                          <span>Группа</span>
+                        </div>
+                        <span className="similar-employee-header-action">Действие</span>
+                      </div>
+                      {similarUsers.map((user) => (
+                        <div className="similar-employee-row" key={user.id}>
+                          <div className="similar-employee-data">
+                            <span>{user.login}</span>
+                            <span>{[user.surname, user.name, user.additionalName].filter(Boolean).join(" ")}</span>
+                            <span>{user.email || "—"}</span>
+                            <span title={user.eventName || undefined}>{user.eventName || "—"}</span>
+                            <span>{user.roleName || "—"}</span>
+                            <span>{user.groupName || "—"}</span>
+                          </div>
+                          <button
+                            className="secondary-button similar-employee-use"
+                            type="button"
+                            onClick={() => useSimilarUser(user)}
+                            disabled={saving || referencesLoading}
+                          >
+                            Использовать
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="similar-employees-message">
+                      {similarUsersLoading
+                        ? "Поиск по логину, ФИО и email..."
+                        : "Введите не менее двух символов в логине, фамилии, имени или email."}
+                    </div>
+                  )}
+                </div>
+                <div className="modal-actions">
+                  <button className="secondary-button" type="button" disabled={saving} onClick={closeEditModal}>
+                    Закрыть
+                  </button>
+                  <button className="primary-button" type="submit" form="group-employee-create-form" disabled={saving || referencesLoading || roles.length === 0}>
+                    {saving ? "Создаём..." : "Создать"}
+                  </button>
                 </div>
               </div>
             ) : (

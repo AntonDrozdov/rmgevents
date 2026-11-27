@@ -79,7 +79,7 @@ function App() {
           <Route
             path="/events/:eventId/tags"
             element={
-              <ProtectedRoute requiredPermission="create_event">
+              <ProtectedRoute>
                 <EventSettingsPage>
                   <TagsPage />
                 </EventSettingsPage>

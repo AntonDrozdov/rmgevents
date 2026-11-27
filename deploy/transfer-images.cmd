@@ -9,7 +9,11 @@ if not defined APP_VERSION goto :error
 
 set "COMPOSE_FILE=%~dp0docker-compose.yml"
 set "ENV_FILE=%~dp0.env"
+set "AI_ENV_FILE=%~dp0.env.ai"
 if not exist "%COMPOSE_FILE%" goto :error
+set "CONFIG_ARCHIVE=%TEMP%\rmgevents-config-%RANDOM%-%RANDOM%.tar"
+set "CONFIG_FILES=docker-compose.yml .env"
+if exist "%AI_ENV_FILE%" set "CONFIG_FILES=%CONFIG_FILES% .env.ai"
 
 echo Reading image versions from Compose for %APP_VERSION%...
 set "IMAGES="
@@ -20,22 +24,25 @@ echo Checking images:!IMAGES!
 docker image inspect !IMAGES! >nul
 if errorlevel 1 goto :error
 
-ssh %REMOTE_HOST% "mkdir -p %REMOTE_DIR%"
+echo Preparing server configuration...
+tar -cf "%CONFIG_ARCHIVE%" -C "%~dp0." %CONFIG_FILES%
 if errorlevel 1 goto :error
+for %%F in ("%CONFIG_ARCHIVE%") do set "CONFIG_SIZE=%%~zF"
 
-echo Loading images directly into Docker on the server...
-docker save !IMAGES! | ssh %REMOTE_HOST% "docker load"
-if errorlevel 1 goto :error
+rem Read exactly the configuration archive bytes before Docker consumes the image stream.
+rem The temporary server directory protects secrets until their final permissions are set.
+set "REMOTE_COMMAND=set -e; umask 077; mkdir -p %REMOTE_DIR%; work=$(mktemp -d %REMOTE_DIR%/.transfer.XXXXXX);"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% trap 'rm -f $work/config.tar $work/docker-compose.yml $work/.env $work/.env.ai; rmdir $work' EXIT;"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% dd bs=1 count=%CONFIG_SIZE% of=$work/config.tar 2>/dev/null; tar -xf $work/config.tar -C $work;"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% docker load; docker image inspect !IMAGES! > /dev/null;"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% mv -f $work/docker-compose.yml %REMOTE_DIR%/docker-compose.yml; mv -f $work/.env %REMOTE_DIR%/.env;"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% if [ -f $work/.env.ai ]; then chmod 600 $work/.env.ai; mv -f $work/.env.ai %REMOTE_DIR%/.env.ai; fi;"
+set "REMOTE_COMMAND=%REMOTE_COMMAND% cd %REMOTE_DIR%; env -u APP_VERSION docker compose --env-file .env -f docker-compose.yml config --images"
 
-ssh %REMOTE_HOST% "docker image inspect !IMAGES! > /dev/null"
+echo Transferring configuration and images over one SSH connection...
+(type "%CONFIG_ARCHIVE%" & docker save !IMAGES!) | ssh %REMOTE_HOST% "%REMOTE_COMMAND%"
 if errorlevel 1 goto :error
-
-echo Transferring server Compose and version %APP_VERSION%...
-scp "%~dp0docker-compose.yml" "%~dp0.env" "%REMOTE_HOST%:%REMOTE_DIR%/"
-if errorlevel 1 goto :error
-
-ssh %REMOTE_HOST% "cd %REMOTE_DIR% && env -u APP_VERSION docker compose --env-file .env -f docker-compose.yml config --images"
-if errorlevel 1 goto :error
+del /q "%CONFIG_ARCHIVE%"
 
 echo.
 echo ========================================
@@ -49,6 +56,7 @@ pause
 exit /b 0
 
 :error
+if defined CONFIG_ARCHIVE if exist "%CONFIG_ARCHIVE%" del /q "%CONFIG_ARCHIVE%"
 echo.
 echo ========================================
 echo Transfer failed. Check the output above.

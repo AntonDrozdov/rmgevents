@@ -97,6 +97,8 @@ public sealed class GuestService(
                 ?? throw new InvalidOperationException("Parent guest not found");
             if (parent.EventId != eventId || parent.ParentGuestId.HasValue)
                 throw new InvalidOperationException("Invalid parent guest");
+            if (parent.Status == "rejected")
+                throw new InvalidOperationException("Нельзя добавить сопровождающего к отклонённому гостю.");
         }
         
         // Получаем группу пользователя
@@ -170,7 +172,8 @@ public sealed class GuestService(
     {
         var parent = await guestRepository.GetByIdAsync(parentGuestId)
             ?? throw new InvalidOperationException("Guest not found");
-        await EnsureCanManageGuestAsync(parent, loginId);
+        if (!(await permissionService.GetUserGroupInEventAsync(loginId, parent.EventId)).HasValue)
+            throw new UnauthorizedAccessException("User not assigned to this event");
         return await guestRepository.GetCompanionsByParentIdAsync(parentGuestId);
     }
 
@@ -186,10 +189,12 @@ public sealed class GuestService(
         if (companions.Where(x => x.Id.HasValue).GroupBy(x => x.Id).Any(x => x.Count() > 1))
             throw new InvalidOperationException("The companion list contains duplicate guests");
 
-        return await placements.Transaction(parent.EventId, async () =>
+        return await placements.GuestTransaction(parentGuestId, async () =>
         {
             await eventStateGuard.EnsureActiveAsync(parent.EventId);
             await EnsureCanManageGuestAsync(parent, loginId);
+            if (parent.Status == "rejected" && companions.Any(companion => !companion.Id.HasValue))
+                throw new InvalidOperationException("Нельзя добавить сопровождающего к отклонённому гостю.");
             var existingCompanions = await guestRepository.GetCompanionsByParentIdAsync(parentGuestId);
             var requestedIds = companions.Where(companion => companion.Id.HasValue)
                 .Select(companion => companion.Id!.Value)
@@ -213,11 +218,15 @@ public sealed class GuestService(
 
                 if (companion.Id.HasValue)
                 {
-                    var existing = existingCompanions.First(existingCompanion => existingCompanion.Id == companion.Id!.Value);
-                    await UpdateGuestCoreAsync(existing.Id, loginId, companion.Name.Trim(), existing.Email, existing.Phone,
-                        companion.GroupId, companion.CategoryId, existing.GuestTags.Select(x => x.TagId).ToArray(),
-                        existing.PlacementId, existing.PlacementSeatNumber);
-                    saved.Add(await guestRepository.GetByIdAsync(existing.Id) ?? existing);
+                    saved.Add(await placements.GuestTransaction(companion.Id.Value, async () =>
+                    {
+                        var existing = await guestRepository.GetByIdAsync(companion.Id.Value)
+                            ?? throw new InvalidOperationException("Companion not found");
+                        await UpdateGuestCoreAsync(existing.Id, loginId, companion.Name.Trim(), existing.Email, existing.Phone,
+                            companion.GroupId, companion.CategoryId, existing.GuestTags.Select(x => x.TagId).ToArray(),
+                            existing.PlacementId, existing.PlacementSeatNumber);
+                        return await guestRepository.GetByIdAsync(existing.Id) ?? existing;
+                    }));
                 }
                 else
                 {
@@ -333,7 +342,7 @@ public sealed class GuestService(
             10);
     }
     
-    public async Task SubmitGuestForReviewAsync(long guestId, long loginId)
+    public Task SubmitGuestForReviewAsync(long guestId, long loginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
@@ -344,6 +353,7 @@ public sealed class GuestService(
         await EnsureCanManageGuestAsync(guest, loginId);
         if (guest.Status != "saved")
             throw new InvalidOperationException("Only a saved guest can be submitted for review");
+        await EnsureParentAllowsProgressAsync(guest);
 
         var actor = await GetActorAsync(loginId, guest.EventId);
         guest.Decisions.Add(new Application.Entities.GuestDecision
@@ -366,9 +376,10 @@ public sealed class GuestService(
             guest.Id,
             "Гость отправлен на согласование",
             $"Гость: {guest.Name}");
-    }
+        return true;
+    });
 
-    public async Task ApproveGuestAsync(long guestId, long approverLoginId)
+    public Task ApproveGuestAsync(long guestId, long approverLoginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
@@ -381,6 +392,7 @@ public sealed class GuestService(
             throw new UnauthorizedAccessException("No permission to approve guests");
 
         await EnsureGuestIsInApproverScopeAsync(guest, approverLoginId);
+        await EnsureParentAllowsProgressAsync(guest);
 
         var actor = await GetActorAsync(approverLoginId, guest.EventId);
         var isAdministrator = string.Equals(
@@ -431,9 +443,10 @@ public sealed class GuestService(
             guest.Id,
             isAdministrator ? "Гость согласован администратором" : "Гость согласован",
             $"Гость: {guest.Name}. Новый статус: {GetStatusLabel(nextStatus)}");
-    }
+        return true;
+    });
     
-    public async Task RejectGuestAsync(long guestId, long approverLoginId)
+    public Task RejectGuestAsync(long guestId, long approverLoginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
@@ -452,6 +465,20 @@ public sealed class GuestService(
             throw new InvalidOperationException("Guest is already rejected");
 
         var actor = await GetActorAsync(approverLoginId, guest.EventId);
+        await RejectGuestRecordAsync(guest.Id, actor, approverLoginId);
+        if (!guest.ParentGuestId.HasValue)
+        {
+            foreach (var companion in await guestRepository.GetCompanionsByParentIdAsync(guest.Id))
+                await RejectGuestRecordAsync(companion.Id, actor, approverLoginId);
+        }
+        return true;
+    });
+
+    private Task RejectGuestRecordAsync(long guestId, Application.Entities.User actor, long loginId) => placements.GuestTransaction(guestId, async () =>
+    {
+        var guest = await guestRepository.GetByIdAsync(guestId)
+            ?? throw new InvalidOperationException("Guest not found");
+        if (guest.Status == "rejected") return true;
         guest.Decisions.Add(new Application.Entities.GuestDecision
         {
             ActorUserId = actor.Id,
@@ -466,15 +493,16 @@ public sealed class GuestService(
 
         await eventLogService.AddAsync(
             guest.EventId,
-            approverLoginId,
+            loginId,
             "rejected",
             "Guest",
             guest.Id,
             "Гость отклонён",
             $"Гость: {guest.Name}");
-    }
+        return true;
+    });
 
-    public async Task InviteGuestAsync(long guestId, long inviterLoginId)
+    public Task InviteGuestAsync(long guestId, long inviterLoginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
@@ -486,6 +514,7 @@ public sealed class GuestService(
             throw new UnauthorizedAccessException("No permission to invite guests");
 
         await EnsureCanManageGuestAsync(guest, inviterLoginId);
+        await EnsureParentAllowsProgressAsync(guest);
 
         if (guest.Status != "approved")
             throw new InvalidOperationException("Only an approved guest can be invited");
@@ -511,9 +540,10 @@ public sealed class GuestService(
             guest.Id,
             "Гость приглашён",
             $"Гость: {guest.Name}");
-    }
+        return true;
+    });
 
-    public async Task RestoreGuestToSavedAsync(long guestId, long loginId)
+    public Task RestoreGuestToSavedAsync(long guestId, long loginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
@@ -521,10 +551,12 @@ public sealed class GuestService(
 
         await eventStateGuard.EnsureActiveAsync(guest.EventId);
 
-        if (!await permissionService.HasPermissionAsync(loginId, guest.EventId, "approve_guest"))
+        if (!await permissionService.HasPermissionAsync(loginId, guest.EventId, "approve_guest") &&
+            !await permissionService.HasPermissionAsync(loginId, guest.EventId, "create_guest"))
             throw new UnauthorizedAccessException("No permission to restore guests");
 
         await EnsureGuestIsInApproverScopeAsync(guest, loginId);
+        await EnsureParentAllowsProgressAsync(guest);
 
         if (guest.Status != "rejected")
             throw new InvalidOperationException("Only a rejected guest can be restored");
@@ -551,6 +583,14 @@ public sealed class GuestService(
             guest.Id,
             "Гость возвращён в сохранённые",
             $"Гость: {guest.Name}");
+        return true;
+    });
+
+    private async Task EnsureParentAllowsProgressAsync(Application.Entities.Guest guest)
+    {
+        if (guest.ParentGuestId.HasValue &&
+            (await guestRepository.GetByIdAsync(guest.ParentGuestId.Value, includeDeleted: true))?.Status == "rejected")
+            throw new InvalidOperationException("Основной гость отклонён. Сначала верните его в сохранённые.");
     }
 
     private async Task EnsureGuestIsInApproverScopeAsync(Application.Entities.Guest guest, long approverLoginId)
@@ -569,10 +609,9 @@ public sealed class GuestService(
         }
     }
     
-    public async Task UpdateGuestAsync(long guestId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null)
+    public Task UpdateGuestAsync(long guestId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null)
     {
-        var guest = await guestRepository.GetByIdAsync(guestId) ?? throw new InvalidOperationException("Guest not found");
-        await placements.Transaction(guest.EventId, async () => { await UpdateGuestCoreAsync(guestId, loginId, name, email, phone, groupId, categoryId, tagIds, placementId, placementSeatNumber); return true; });
+        return placements.GuestTransaction(guestId, async () => { await UpdateGuestCoreAsync(guestId, loginId, name, email, phone, groupId, categoryId, tagIds, placementId, placementSeatNumber); return true; });
     }
 
     private async Task UpdateGuestCoreAsync(
@@ -666,7 +705,7 @@ public sealed class GuestService(
             BuildGuestDescription(guestName, guestEmail, guestPhone));
     }
 
-    public async Task RestoreDeletedGuestAsync(long guestId, long loginId)
+    public Task RestoreDeletedGuestAsync(long guestId, long loginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId, includeDeleted: true);
         if (guest == null)
@@ -676,6 +715,7 @@ public sealed class GuestService(
 
         await eventStateGuard.EnsureActiveAsync(guest.EventId);
         await EnsureCanManageGuestAsync(guest, loginId);
+        await EnsureParentAllowsProgressAsync(guest);
 
         guest.IsDeleted = false;
         guest.DeletedAt = null;
@@ -691,7 +731,8 @@ public sealed class GuestService(
             guest.Id,
             "Гость восстановлен",
             BuildGuestDescription(guest.Name, guest.Email, guest.Phone));
-    }
+        return true;
+    }, includeDeleted: true);
 
     public async Task<GuestBulkSummary> GetBulkSummaryAsync(
         long eventId,
@@ -793,7 +834,8 @@ public sealed class GuestService(
     {
         var requiresApproval = action is "approve" or "reject" or "restore_to_saved";
         var permission = requiresApproval ? "approve_guest" : "create_guest";
-        if (!await permissionService.HasPermissionAsync(loginId, guest.EventId, permission))
+        if (!await permissionService.HasPermissionAsync(loginId, guest.EventId, permission) &&
+            !(action == "restore_to_saved" && await permissionService.HasPermissionAsync(loginId, guest.EventId, "create_guest")))
             return "Недостаточно прав";
 
         try
@@ -808,6 +850,11 @@ public sealed class GuestService(
             return "Гость находится вне доступной группы";
         }
 
+        if (action is "submit" or "approve" or "invite" or "restore_to_saved" or "restore_deleted")
+        {
+            try { await EnsureParentAllowsProgressAsync(guest); }
+            catch (InvalidOperationException ex) { return ex.Message; }
+        }
         if (guest.IsDeleted)
             return action == "restore_deleted" ? null : "Гость удалён";
         if (action == "restore_deleted") return "Гость не удалён";

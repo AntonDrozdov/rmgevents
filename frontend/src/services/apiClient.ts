@@ -30,6 +30,8 @@ import {
   CreateGroupRequest,
   CreateGroupTemplateRequest,
   CreateGuestRequest,
+  CreateGuestWithCompanionsRequest,
+  CreateGuestWithCompanionsResponse,
   CompanionInput,
   CreateTagRequest,
   CreateUserRequest,
@@ -405,6 +407,10 @@ class ApiClient {
   async createGuest(eventId: string | number, request: CreateGuestRequest): Promise<GuestDto> {
     const response = await this.client.post<GuestDto>(`/events/${eventId}/guests`, request);
     return response.data;
+  }
+
+  async createGuestWithCompanions(eventId: string | number, request: CreateGuestWithCompanionsRequest): Promise<CreateGuestWithCompanionsResponse> {
+    return (await this.client.post<CreateGuestWithCompanionsResponse>(`/events/${eventId}/guests/with-companions`, request)).data;
   }
 
   async getGuest(eventId: string | number, guestId: number): Promise<GuestDto> {

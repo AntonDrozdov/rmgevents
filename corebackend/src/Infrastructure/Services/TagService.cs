@@ -7,7 +7,8 @@ public sealed class TagService(
     ITagRepository tagRepository,
     IPermissionService permissionService,
     IEventStateGuard eventStateGuard,
-    IEventLogService eventLogService) : ITagService
+    IEventLogService eventLogService,
+    IUserRepository userRepository) : ITagService
 {
     public async Task<List<Application.Entities.Tag>> GetTagsByEventAsync(long eventId, long loginId)
     {
@@ -24,7 +25,10 @@ public sealed class TagService(
         string name,
         string color)
     {
-        await EnsureCanManageTagsAsync(eventId, loginId);
+        await eventStateGuard.EnsureActiveAsync(eventId);
+        var userGroupId = await permissionService.GetUserGroupInEventAsync(loginId, eventId);
+        if (!userGroupId.HasValue)
+            throw new UnauthorizedAccessException("User is not assigned to this event");
 
         var normalizedName = NormalizeName(name);
         const string normalizedColor = "#FFFFFF";
@@ -117,7 +121,8 @@ public sealed class TagService(
     {
         await eventStateGuard.EnsureActiveAsync(eventId);
 
-        if (!await permissionService.HasPermissionAsync(loginId, eventId, "create_event"))
+        var user = await userRepository.GetByLoginAndEventAsync(loginId, eventId);
+        if (!string.Equals(user?.Role?.Name, "Administrator", StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("No permission to manage tags");
     }
 

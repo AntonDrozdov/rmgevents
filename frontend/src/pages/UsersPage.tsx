@@ -844,7 +844,7 @@ export const UsersPage: React.FC = () => {
           description="Заполните данные сотрудника и выберите его роль и группу."
           onClose={closeCreateModal}
         >
-          <div className="employee-create-layout">
+          <div className="employee-create-layout employee-create-layout-with-similar">
             <aside className="organization-picker" aria-label="Оригинальная структура">
               <div className="organization-picker-header">
                 <strong>Оригинальная структура</strong>
@@ -891,7 +891,7 @@ export const UsersPage: React.FC = () => {
                 </div>
               )}
 
-          <form className="form employee-form" onSubmit={handleSubmit}>
+          <form id="employee-create-form" className="form employee-form" onSubmit={handleSubmit}>
             <div className="employee-form-fields">
             <label className="field">
               <span>Фамилия *</span>
@@ -992,6 +992,9 @@ export const UsersPage: React.FC = () => {
                 )}
               </select>
             </label>
+            </div>
+          </form>
+            </div>
             <div className="similar-employees" aria-live="polite">
               <div className="similar-employees-heading">
                 <strong>Похожие сотрудники</strong>
@@ -1041,16 +1044,13 @@ export const UsersPage: React.FC = () => {
                 </div>
               )}
             </div>
-            </div>
             <div className="modal-actions">
               <button className="secondary-button" type="button" onClick={closeCreateModal} disabled={saving}>
                 Закрыть
               </button>
-              <button className="primary-button" type="submit" disabled={saving || referencesLoading || roles.length === 0 || flatGroups.length === 0}>
+              <button className="primary-button" type="submit" form="employee-create-form" disabled={saving || referencesLoading || roles.length === 0 || flatGroups.length === 0}>
                 {saving ? "Создаем..." : "Создать"}
               </button>
-            </div>
-          </form>
             </div>
           </div>
         </Modal>

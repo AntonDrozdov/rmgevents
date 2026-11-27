@@ -31,11 +31,10 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
     }
 
-    [Authorize(Policy = "CanCreateEvent")]
     [HttpPost]
     public async Task<ActionResult<TagDto>> CreateTag(
         long eventId,
@@ -55,7 +54,7 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
@@ -63,7 +62,6 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
     }
 
-    [Authorize(Policy = "CanCreateEvent")]
     [HttpPut("{tagId}")]
     public async Task<ActionResult<TagDto>> UpdateTag(
         long eventId,
@@ -85,7 +83,7 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
@@ -93,7 +91,6 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
     }
 
-    [Authorize(Policy = "CanCreateEvent")]
     [HttpDelete("{tagId}")]
     public async Task<IActionResult> DeleteTag(long eventId, long tagId)
     {
@@ -106,7 +103,7 @@ public sealed class TagsController(ITagService tagService) : ControllerBase
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {

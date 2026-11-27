@@ -130,7 +130,7 @@ export const PlacementsPage: React.FC = () => {
   const { eventId = "" } = useParams();
   const { currentUser, events, currentEvent } = useAuth();
   const archived = (events.find(e => String(e.id) === eventId) ?? currentEvent)?.isArchived;
-  const canManage = !!currentUser?.permissions.includes("create_group") && !archived;
+  const canManage = !!currentUser?.permissions.includes("create_group") && currentUser.roleName.toLowerCase() !== "manager" && !archived;
   const canCreateGuest = !!currentUser?.permissions.includes("create_guest") && !archived;
   const [placementMode, setPlacementMode] = useState<"schema" | "seating">("seating");
   const [mobileOnlySeating, setMobileOnlySeating] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches);
@@ -431,6 +431,7 @@ export const PlacementsPage: React.FC = () => {
     && placement.quota > 0
     && placement.groupId !== null
     && placementGroupScope(placement.groupId).has(groupId);
+  const guestGroupScope = currentUser?.groupId ? placementGroupScope(currentUser.groupId) : new Set<number>();
   const availableSeatNumbersFor = (placement: Placement) => Array.from({ length: placement.quota ?? 0 }, (_, index) => index + 1)
     .filter(number => !placement.occupiedSeatNumbers.includes(number)
       || (seatGuest?.placementId === placement.id && seatGuest.placementSeatNumber === number));
@@ -491,6 +492,13 @@ export const PlacementsPage: React.FC = () => {
   };
   const openSeatForm = async (placement: Placement, selectedSeatNumber: number) => {
     if ((!canSeatGuests && !canEditSeatLabels) || seatLoading) return;
+    const occupant = seatedGuests.find(guest => guest.placementId === placement.id && guest.seatNumber === selectedSeatNumber);
+    if (occupant && !guestGroupScope.has(occupant.groupId)) {
+      setSeatPopover({ placementId: placement.id, seatNumber: selectedSeatNumber, guest: occupant });
+      return;
+    }
+    const availableGroup = flatGroups.find(group => guestGroupScope.has(group.id) && placementAcceptsGuestGroup(placement, group.id));
+    if (!occupant && canSeatGuests && !availableGroup) return;
     const currentCanvas = canvas.current;
     seatViewport.current = currentCanvas
       ? { left: currentCanvas.scrollLeft, top: currentCanvas.scrollTop, zoom }
@@ -501,10 +509,16 @@ export const PlacementsPage: React.FC = () => {
     if (!placement.groupId) { setSeatError("Для рассадки гостей укажите группу объекта."); setSeatLoading(false); return; }
     try {
       const [currentSeatedGuests, tree] = await Promise.all([apiClient.seatedPlacementGuests(eventId), apiClient.getOrganizationStructureTree(eventId)]);
-      const occupantId = currentSeatedGuests.find(guest => guest.placementId === placement.id && guest.seatNumber === selectedSeatNumber)?.id;
+      const currentOccupant = currentSeatedGuests.find(guest => guest.placementId === placement.id && guest.seatNumber === selectedSeatNumber);
+      if (currentOccupant && !guestGroupScope.has(currentOccupant.groupId)) {
+        closeSeatForm();
+        setSeatPopover({ placementId: placement.id, seatNumber: selectedSeatNumber, guest: currentOccupant });
+        return;
+      }
+      const occupantId = currentOccupant?.id;
       const guest = occupantId ? await apiClient.getGuest(eventId, occupantId) : null;
       setSeatGuest(guest);
-      setSeatForm(guest ? { name: guest.name, email: guest.email ?? "", phone: guest.phone ?? "", groupId: String(guest.groupId), categoryId: String(guest.categoryId ?? ""), tagIds: guest.tags.map(tag => tag.id), placementId: String(guest.placementId ?? placement.id), placementSeatNumber: String(guest.placementSeatNumber ?? selectedSeatNumber) } : { name: "", email: "", phone: "", groupId: String(placement.groupId), categoryId: "", tagIds: [], placementId: String(placement.id), placementSeatNumber: String(selectedSeatNumber) });
+      setSeatForm(guest ? { name: guest.name, email: guest.email ?? "", phone: guest.phone ?? "", groupId: String(guest.groupId), categoryId: String(guest.categoryId ?? ""), tagIds: guest.tags.map(tag => tag.id), placementId: String(guest.placementId ?? placement.id), placementSeatNumber: String(guest.placementSeatNumber ?? selectedSeatNumber) } : { name: "", email: "", phone: "", groupId: String(availableGroup?.id ?? placement.groupId), categoryId: "", tagIds: [], placementId: String(placement.id), placementSeatNumber: String(selectedSeatNumber) });
       setOrganizationTree(tree);
     } catch (err) { setSeatError(message(err)); }
     finally { setSeatLoading(false); }
@@ -556,7 +570,7 @@ export const PlacementsPage: React.FC = () => {
     setSeatPopover(current => current?.placementId === placementId && current.seatNumber === selectedSeatNumber ? null : current);
   };
   const persistSeatLabel = async () => {
-    if (!seatPlacement || !seatNumber) return;
+    if (!canEditSeatLabels || !seatPlacement || !seatNumber) return;
     const hasCustomSeatName = Object.prototype.hasOwnProperty.call(seatPlacement.seatLabels ?? {}, seatNumber);
     const nextName = seatLabelDraft.trim();
     if (seatWithoutName && !hasCustomSeatName) return;
@@ -588,7 +602,7 @@ export const PlacementsPage: React.FC = () => {
     setSeatNameEditorOpen(true);
   };
   const assignExistingGuestToSeat = async (guest: GuestDto) => {
-    if (!seatPlacement || !seatNumber || seatSaving) return;
+    if (!canSeatGuests || !guestGroupScope.has(guest.groupId) || !seatPlacement || !seatNumber || seatSaving) return;
     setSeatSaving(true); setSeatError("");
     try {
       await persistSeatLabel();
@@ -600,7 +614,7 @@ export const PlacementsPage: React.FC = () => {
   };
   const saveSeatGuest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!seatPlacement || !seatForm.categoryId || seatSaving || !reseatingValid) return;
+    if (!canSeatGuests || (seatGuest && !guestGroupScope.has(seatGuest.groupId)) || !seatPlacement || !seatForm.categoryId || seatSaving || !reseatingValid) return;
     setSeatSaving(true); setSeatError("");
     try {
       await persistSeatLabel();
@@ -1555,12 +1569,14 @@ export const PlacementsPage: React.FC = () => {
               const selectedSeatNumber = i + 1;
               const selectedSeatLabel = seatLabel(p, selectedSeatNumber);
               const occupied = occupiedSeats.has(selectedSeatNumber);
+              const seatOccupant = seatedGuests.find(guest => guest.placementId === p.id && guest.seatNumber === selectedSeatNumber);
+              const canEditSeatGuest = canSeatGuests && (!occupied || (seatOccupant !== undefined && guestGroupScope.has(seatOccupant.groupId)));
               const isFocusedSeat = focusedSeat?.placementId === p.id && focusedSeat.seatNumber === selectedSeatNumber;
               const popoverVisible = seatPopover?.placementId === p.id && seatPopover.seatNumber === selectedSeatNumber;
               const angle = (Math.PI * 2 * i) / Math.min(p.quota!, 50) - Math.PI / 2;
               const seatStyle = isRow ? undefined : { left: `calc(50% + ${Math.cos(angle) * tableRadius}px - ${rowSeatWidth(p) / 2}px)`, top: `calc(50% + ${Math.sin(angle) * tableRadius}px - 14px)` };
               return <span key={i} className="placement-seat-wrap" style={seatStyle} onMouseEnter={() => { if (canSeatGuests && occupied) void showSeatPopover(p, selectedSeatNumber); }} onMouseLeave={() => hideSeatPopover(p.id, selectedSeatNumber)}>
-                <button type="button" data-seat-number={selectedSeatNumber} className={`placement-seat${occupied ? " placement-seat-occupied" : ""}${isFocusedSeat ? " placement-seat-focused" : ""}`} disabled={!canSeatGuests && !canEditSeatLabels} aria-label={canSeatGuests ? occupied ? `Редактировать гостя на месте ${selectedSeatLabel}` : `Добавить гостя на место ${selectedSeatLabel}` : `Изменить название места ${selectedSeatLabel}`} title={canSeatGuests ? `${selectedSeatLabel}: ${occupied ? "редактировать гостя" : "добавить гостя"}` : canEditSeatLabels ? `${selectedSeatLabel}: изменить название` : selectedSeatLabel} onClick={e => { e.stopPropagation(); void openSeatForm(p, selectedSeatNumber); }}>{selectedSeatLabel}</button>
+                <button type="button" data-seat-number={selectedSeatNumber} className={`placement-seat${occupied ? " placement-seat-occupied" : ""}${isFocusedSeat ? " placement-seat-focused" : ""}`} disabled={!canSeatGuests && !canEditSeatLabels} aria-label={canEditSeatGuest ? occupied ? `Редактировать гостя на месте ${selectedSeatLabel}` : `Добавить гостя на место ${selectedSeatLabel}` : occupied ? `Просмотреть гостя на месте ${selectedSeatLabel}` : `Изменить название места ${selectedSeatLabel}`} title={canEditSeatGuest ? `${selectedSeatLabel}: ${occupied ? "редактировать гостя" : "добавить гостя"}` : occupied ? `${selectedSeatLabel}: просмотреть гостя` : canEditSeatLabels ? `${selectedSeatLabel}: изменить название` : selectedSeatLabel} onClick={e => { e.stopPropagation(); void openSeatForm(p, selectedSeatNumber); }}>{selectedSeatLabel}</button>
                 {popoverVisible && <span className="placement-seat-popover" role="status"><strong>{seatPopover.guest.name}</strong><small>{seatPopover.guest.categoryName ?? "Без категории"}</small><button type="button" aria-label="Закрыть информацию о госте" title="Закрыть" onClick={e => { e.stopPropagation(); dismissedSeatPopover.current = seatPopoverKey(p.id, selectedSeatNumber); setSeatPopover(null); }}>×</button></span>}
               </span>;
             })}
@@ -1977,7 +1993,7 @@ export const PlacementsPage: React.FC = () => {
           <label className="field"><span>Имя</span><input required value={seatForm.name} disabled={seatSaving} onChange={e => setSeatForm({ ...seatForm, name: e.target.value })} /></label>
           <label className="field"><span>Email</span><input type="email" value={seatForm.email} disabled={seatSaving} onChange={e => setSeatForm({ ...seatForm, email: e.target.value })} /></label>
           <label className="field"><span>Телефон</span><input type="tel" value={seatForm.phone} disabled={seatSaving} onChange={e => setSeatForm({ ...seatForm, phone: e.target.value })} /></label>
-          <label className="field"><span>Группа</span><select required value={seatForm.groupId} disabled={seatSaving} onChange={e => changeSeatGuestGroup(e.target.value)}>{flatGroups.filter(group => seatPlacement.groupId !== null && placementGroupScope(seatPlacement.groupId).has(group.id)).map(group => <option key={group.id} value={group.id}>{"— ".repeat(group.level)}{group.name}</option>)}</select></label>
+          <label className="field"><span>Группа</span><select required value={seatForm.groupId} disabled={seatSaving} onChange={e => changeSeatGuestGroup(e.target.value)}>{flatGroups.filter(group => guestGroupScope.has(group.id) && seatPlacement.groupId !== null && placementGroupScope(seatPlacement.groupId).has(group.id)).map(group => <option key={group.id} value={group.id}>{"— ".repeat(group.level)}{group.name}</option>)}</select></label>
           <label className="field"><span>Категория *</span><select required value={seatForm.categoryId} disabled={seatSaving} onChange={e => setSeatForm({ ...seatForm, categoryId: e.target.value })}><option value="">Выберите категорию</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>{categories.length === 0 && <small>Сначала создайте категорию мероприятия.</small>}</label>
           <section className="seat-reassignment-fields" aria-labelledby="seat-reassignment-title">
             <h3 id="seat-reassignment-title">Размещение</h3>

@@ -1,10 +1,13 @@
 using System.Text.Json;
 using Application.Entities;
+using Application.Repositories;
 using Application.Services;
 using Infrastructure.Data;
 using Infrastructure.Repositories;
 using Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using WebApi;
 
@@ -187,6 +190,210 @@ public static class DatabaseChecks
             proposal = await actions.PrepareAsync("propose_event_archive", Args("{\"isArchived\":false}"), 1, 1, default);
             await actions.DecideAsync(proposal.Action.Id, 1, 1, true, default);
             check(!(await db.Events.AsNoTracking().SingleAsync(e => e.Id == 1)).IsArchived, "restore event proposal can be confirmed");
+
+            await db.Roles.Where(role => role.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(role => role.Name, "Manager"));
+            var seatingPermissions = Stub<IPermissionService>.Create((method, arguments) => method.Name switch
+            {
+                "GetUserGroupInEventAsync" => Task.FromResult<long?>(2),
+                "HasPermissionAsync" => Task.FromResult(true),
+                "IsGroupInUserScopeAsync" => Task.FromResult((long)arguments![1]! is 2 or 4),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            var seatingGuard = Stub<IEventStateGuard>.Create((_, _) => Task.CompletedTask);
+            var scopedPlacements = new PlacementService(db, seatingPermissions, seatingGuard);
+            async Task DenyPlacement(Func<Task> action, string label)
+            {
+                try { await action(); }
+                catch (UnauthorizedAccessException) { check(true, label); return; }
+                throw new Exception("Expected placement access denial: " + label);
+            }
+            await scopedPlacements.CheckAccess(1, 1, false);
+            check((await scopedPlacements.List(1)).Count == 2, "manager can view placements across groups");
+            check((await scopedPlacements.Guests(1, 3)).Any(guest => guest.Id == 3), "manager can view guests in another group");
+            await DenyPlacement(() => scopedPlacements.CheckAccess(1, 1, true), "manager cannot edit schema even with create_group permission");
+            await DenyPlacement(() => scopedPlacements.AssignForUser(1, 2, 3, false, 1), "manager cannot seat a guest from another group");
+            await DenyPlacement(() => scopedPlacements.AssignForUser(1, 2, 3, true, 1), "manager cannot remove another group's guest from a seat");
+            check(await scopedPlacements.AssignForUser(1, 1, 1, false, 1), "manager can seat a guest from own group");
+            check(await scopedPlacements.AssignForUser(1, 1, 2, false, 1), "manager can seat a guest from a child group");
+            await db.Roles.Where(role => role.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(role => role.Name, "Administrator"));
+            await scopedPlacements.CheckAccess(1, 1, true);
+            check(true, "administrator retains schema editing access");
+
+            var lifecycleCanApprove = true;
+            var lifecycleCanCreate = true;
+            var lifecycleInScope = true;
+            var lifecycleHasMembership = true;
+            var lifecyclePermissions = Stub<IPermissionService>.Create((method, arguments) => method.Name switch
+            {
+                "HasPermissionAsync" => Task.FromResult((string)arguments![2]! == "approve_guest" ? lifecycleCanApprove : lifecycleCanCreate),
+                "GetUserGroupInEventAsync" => Task.FromResult<long?>(lifecycleHasMembership ? 2 : null),
+                "IsGroupInUserScopeAsync" => Task.FromResult(lifecycleInScope && (long)arguments![1]! is 2 or 4),
+                "CanCreateGuestInGroupAsync" => Task.FromResult(lifecycleInScope && (long)arguments![2]! is 2 or 4),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            GuestService LifecycleService(ApplicationDbContext context) => new(
+                new PlacementService(context, lifecyclePermissions, new EventStateGuard(new EventRepository(context))),
+                new GuestRepository(context), new GroupRepository(context), new CategoryRepository(context), new TagRepository(context),
+                lifecyclePermissions, new UserRepository(context), new EventStateGuard(new EventRepository(context)),
+                new EventLogService(new EventLogRepository(context), new UserRepository(context)));
+            async Task DenyGuestChange(Func<Task> action, string label)
+            {
+                try { await action(); }
+                catch (InvalidOperationException) { check(true, label); return; }
+                throw new Exception("Expected guest change rejection: " + label);
+            }
+            Guest FamilyGuest(long id, string status, long? parentId = null, long groupId = 2) => new() {
+                Id = id, EventId = 1, GroupId = groupId, Name = "Family guest " + id, Status = status,
+                ParentGuestId = parentId, CreatedByUserId = 1, CreatedAt = DateTimeOffset.UtcNow
+            };
+            await db.Groups.Where(group => group.EventId == 1).ExecuteUpdateAsync(setters => setters.SetProperty(group => group.Quota, 10000));
+            await db.Groups.Where(group => group.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(group => group.Quota, 50000));
+            await db.Groups.Where(group => group.Id == 4).ExecuteUpdateAsync(setters => setters.SetProperty(group => group.Quota, 1000));
+            db.Guests.AddRange(FamilyGuest(1000, "on_review"), FamilyGuest(1001, "saved", 1000),
+                FamilyGuest(1002, "on_review", 1000), FamilyGuest(1003, "approved", 1000, 4),
+                FamilyGuest(1004, "invited", 1000, 3), FamilyGuest(1005, "rejected", 1000));
+            var deletedCompanion = FamilyGuest(1006, "approved", 1000);
+            deletedCompanion.IsDeleted = true;
+            db.Guests.Add(deletedCompanion);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var lifecycle = LifecycleService(db);
+            await lifecycle.RejectGuestAsync(1000, 1);
+            check(await db.Guests.AsNoTracking().Where(guest => guest.Id == 1000 || guest.ParentGuestId == 1000).AllAsync(guest => guest.Status == "rejected"), "rejecting main guest rejects companions in every status and group");
+            check(await db.GuestDecisions.CountAsync(decision => decision.GuestId >= 1000 && decision.Action == "rejected") == 5, "cascade rejection audits each changed guest once");
+            await DenyGuestChange(() => lifecycle.SaveCompanionsAsync(1000, 1, [(null, "New companion", 2, 1)]), "cannot add companions to a rejected main guest");
+            await DenyGuestChange(() => lifecycle.RestoreGuestToSavedAsync(1001, 1), "cannot restore companion while main guest is rejected");
+            await DenyGuestChange(() => lifecycle.RestoreDeletedGuestAsync(1006, 1), "cannot restore deleted companion while main guest is rejected");
+            foreach (var transition in new[] { "saved", "on_review", "approved" })
+            {
+                await db.Guests.Where(guest => guest.Id == 1001).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.Status, transition));
+                Func<Task> advance = transition switch {
+                    "saved" => () => lifecycle.SubmitGuestForReviewAsync(1001, 1),
+                    "on_review" => () => lifecycle.ApproveGuestAsync(1001, 1),
+                    _ => () => lifecycle.InviteGuestAsync(1001, 1)
+                };
+                await DenyGuestChange(advance, "legacy companion cannot advance from " + transition + " while main guest is rejected");
+            }
+            await db.Guests.Where(guest => guest.Id == 1001).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.Status, "rejected"));
+            var companionSelection = new GuestSelection(false, [1001], [], null, [], false, [], [], [], [], false);
+            check(!(await lifecycle.GetBulkSummaryAsync(1, 1, companionSelection)).Actions.Any(action => action.Action == "restore_to_saved"), "bulk restore is unavailable for companions of a rejected main guest");
+            await db.Roles.Where(role => role.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(role => role.Name, "Creator"));
+            db.ChangeTracker.Clear();
+            lifecycleCanApprove = false;
+            lifecycleInScope = false;
+            await DenyPlacement(() => lifecycle.RestoreGuestToSavedAsync(1000, 1), "creator cannot restore a guest outside own group branch");
+            lifecycleInScope = true;
+            lifecycleCanCreate = false;
+            await DenyPlacement(() => lifecycle.RestoreGuestToSavedAsync(1000, 1), "restore requires create or approve permission");
+            lifecycleCanCreate = true;
+            await lifecycle.RestoreGuestToSavedAsync(1000, 1);
+            check(await db.Guests.AsNoTracking().Where(guest => guest.ParentGuestId == 1000).AllAsync(guest => guest.Status == "rejected"), "creator restores main guest independently of companions");
+            await DenyGuestChange(() => lifecycle.RestoreGuestToSavedAsync(1000, 1), "return to saved requires rejected status");
+            await lifecycle.RestoreDeletedGuestAsync(1006, 1);
+            check(await db.Guests.AsNoTracking().AnyAsync(guest => guest.Id == 1006), "deleted companion can be restored after main guest returns to saved");
+            check((await lifecycle.GetBulkSummaryAsync(1, 1, companionSelection)).Actions.Any(action => action.Action == "restore_to_saved"), "creator can bulk restore companion after restoring main guest");
+            await lifecycle.RestoreGuestToSavedAsync(1001, 1);
+            await lifecycle.SubmitGuestForReviewAsync(1001, 1);
+            await db.Roles.Where(role => role.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(role => role.Name, "Administrator"));
+            db.ChangeTracker.Clear();
+            lifecycleCanApprove = true;
+            await lifecycle.ApproveGuestAsync(1001, 1);
+            check((await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1001)).Status == "approved"
+                && (await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1000)).Status == "saved", "companion approval does not advance main guest");
+            await lifecycle.SubmitGuestForReviewAsync(1000, 1);
+            await lifecycle.ApproveGuestAsync(1000, 1);
+            check((await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1002)).Status == "rejected", "main guest approval does not advance companions");
+            db.Guests.Add(FamilyGuest(2000, "approved"));
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync("SELECT setval(pg_get_serial_sequence('corebackend.guests', 'id'), (SELECT MAX(id) FROM corebackend.guests))");
+            var addedCompanions = await lifecycle.SaveCompanionsAsync(2000, 1, [(null, "Independent companion", 2, 1)]);
+            check(addedCompanions.Single().Status == "saved", "companion added to approved main guest starts saved");
+
+            await db.Guests.Where(guest => guest.Id == 1000 || guest.Id == 1001).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.Status, "on_review"));
+            async Task ConcurrentFamilyChange(bool reject)
+            {
+                await using var context = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(cs.ConnectionString).Options);
+                var service = LifecycleService(context);
+                if (reject) await service.RejectGuestAsync(1000, 1);
+                else { try { await service.ApproveGuestAsync(1001, 1); } catch (InvalidOperationException) { } }
+            }
+            await Task.WhenAll(ConcurrentFamilyChange(true), ConcurrentFamilyChange(false));
+            check(await db.Guests.AsNoTracking().Where(guest => guest.ParentGuestId == 1000).AllAsync(guest => guest.Status == "rejected"), "concurrent companion approval and main guest rejection remain consistent");
+            async Task ConcurrentCompanionAddition(bool reject)
+            {
+                await using var context = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(cs.ConnectionString).Options);
+                var service = LifecycleService(context);
+                if (reject) await service.RejectGuestAsync(2000, 1);
+                else
+                {
+                    var companion = addedCompanions.Single();
+                    try { await service.SaveCompanionsAsync(2000, 1, [(companion.Id, companion.Name, 2, 1), (null, "Concurrent companion", 2, 1)]); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+            await Task.WhenAll(ConcurrentCompanionAddition(true), ConcurrentCompanionAddition(false));
+            check(await db.Guests.AsNoTracking().Where(guest => guest.ParentGuestId == 2000).AllAsync(guest => guest.Status == "rejected"), "concurrent companion addition and main guest rejection remain consistent");
+            await db.Events.Where(item => item.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsArchived, true));
+            db.ChangeTracker.Clear();
+            await DenyGuestChange(() => lifecycle.RestoreGuestToSavedAsync(2000, 1), "cannot restore rejected guest in an archived event");
+            await db.Events.Where(item => item.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsArchived, false));
+            db.ChangeTracker.Clear();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261102090000_AddGuestCompanions");
+            await db.Guests.Where(guest => guest.Id == 1001).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.Status, "approved"));
+            await migrator.MigrateAsync();
+            check((await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1001)).Status == "rejected", "migration fixes existing companions of rejected main guests");
+            check(await db.GuestDecisions.AnyAsync(decision => decision.GuestId == 1001 && decision.Action == "rejected" && decision.ActorName == "Система"), "legacy correction records a system decision");
+            check(await db.EventLogs.AnyAsync(log => log.EntityId == 1001 && log.Action == "rejected" && log.ActorName == "Система"), "legacy correction records an event log");
+
+            var familySelection = new GuestSelection(false, [1000], [], null, [], false, [], [], [], [], false, IncludeCompanions: true);
+            var familyIds = await db.Guests.AsNoTracking().Where(guest => guest.Id == 1000 || guest.ParentGuestId == 1000).Select(guest => guest.Id).ToListAsync();
+            var selectionRepository = new GuestRepository(db);
+            var selectedFamily = await selectionRepository.GetForBulkAsync(1, familySelection);
+            check(selectedFamily.Select(guest => guest.Id).ToHashSet().SetEquals(familyIds), "selecting main guest includes all active companions");
+            var withoutCompanion = await selectionRepository.GetForBulkAsync(1, familySelection with { ExcludedGuestIds = [1001] });
+            check(withoutCompanion.Any(guest => guest.Id == 1000) && withoutCompanion.All(guest => guest.Id != 1001)
+                && withoutCompanion.Count == familyIds.Count - 1, "companion can be unchecked while main guest stays selected");
+            var independentCompanion = await selectionRepository.GetForBulkAsync(1, familySelection with { GuestIds = [1001], ExcludedGuestIds = [1000] });
+            check(independentCompanion.Count == 1 && independentCompanion[0].Id == 1001, "companion can be selected independently of main guest");
+            var matchingFamily = familySelection with { SelectAllMatching = true, GuestIds = [], Search = "Family guest 1000" };
+            check((await selectionRepository.GetForBulkAsync(1, matchingFamily)).Select(guest => guest.Id).ToHashSet().SetEquals(familyIds), "select all matching main guests includes companions outside search filter");
+            var uncheckedFamily = matchingFamily with { Search = "Family guest 100", ExcludedGuestIds = [1000] };
+            check((await selectionRepository.GetForBulkAsync(1, uncheckedFamily)).Count == 0, "unchecking main guest clears family in select-all mode");
+            check((await selectionRepository.GetForBulkAsync(1, uncheckedFamily with { GuestIds = [1001] })).Single().Id == 1001,
+                "individual companion can be checked after main guest is unchecked in select-all mode");
+            check((await selectionRepository.GetForBulkAsync(1, familySelection with { IncludeCompanions = false })).Single().Id == 1000,
+                "explicit API selections preserve individual guest behavior by default");
+
+            var creationFamily = await lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Creation-tab guest", null, null, 2, 1, [],
+                [("Creation-tab companion 1", 2, 1), ("Creation-tab companion 2", 4, 1)]);
+            check(creationFamily.Guest.Status == "saved" && creationFamily.Companions.Count == 2 &&
+                creationFamily.Companions.All(guest => guest.ParentGuestId == creationFamily.Guest.Id && guest.Status == "saved"),
+                "creation form can create main guest and independent saved companions together");
+            lifecycleCanCreate = false;
+            lifecycleCanApprove = false;
+            lifecycleInScope = false;
+            check((await lifecycle.GetCompanionsAsync(creationFamily.Guest.Id, 1)).Count == 2,
+                "event members can view companions across groups without guest mutation permissions");
+            lifecycleHasMembership = false;
+            await DenyPlacement(() => lifecycle.GetCompanionsAsync(creationFamily.Guest.Id, 1),
+                "companion reading requires event membership");
+            lifecycleHasMembership = true;
+            lifecycleCanCreate = true;
+            lifecycleCanApprove = true;
+            lifecycleInScope = true;
+            var guestCountBeforeFailedCreation = await db.Guests.CountAsync();
+            await DenyGuestChange(() => lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Rollback creation-tab guest", null, null, 2, 1, [],
+                [("Rollback creation-tab companion 1", 2, 1), ("Rollback creation-tab companion 2", 2, 999999)]),
+                "invalid companion rejects combined guest creation");
+            db.ChangeTracker.Clear();
+            check(await db.Guests.CountAsync() == guestCountBeforeFailedCreation,
+                "combined creation rolls back main guest and companions on failure");
+            check(!await db.EventLogs.AnyAsync(log => log.Description != null && log.Description.Contains("Rollback creation-tab")),
+                "combined creation rolls back audit entries on failure");
+            var tooManyCompanions = Enumerable.Range(1, 51).Select(index => ("Limit companion " + index, 2L, (long?)1)).ToArray();
+            await DenyGuestChange(() => lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Over-limit creation-tab guest", null, null, 2, 1, [], tooManyCompanions),
+                "combined creation enforces the 50 companion limit");
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }

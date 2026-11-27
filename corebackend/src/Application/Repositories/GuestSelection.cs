@@ -11,4 +11,5 @@ public sealed record GuestSelection(
     IReadOnlyCollection<long> TagIds,
     IReadOnlyCollection<long> GroupIds,
     IReadOnlyCollection<long> CreatedByUserIds,
-    bool HasCompanions);
+    bool HasCompanions,
+    bool IncludeCompanions = false);

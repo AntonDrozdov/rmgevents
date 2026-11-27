@@ -46,12 +46,11 @@ public sealed class PlacementsController(PlacementService service, PlacementEdit
     [HttpDelete("{id:long}")] public Task<IActionResult> Delete(long eventId, long id, [FromQuery] bool confirmed = false) => RunStructureWrite(eventId, async () => await service.Delete(eventId, id, confirmed));
     [HttpDelete] public Task<IActionResult> Reset(long eventId, [FromQuery] bool confirmed = false) => RunStructureWrite(eventId, async () => await service.Delete(eventId, null, confirmed));
     [HttpGet("guests")] public Task<IActionResult> Guests(long eventId, [FromQuery] long groupId) => Run(eventId, false, async () => {
-        await service.CheckAccess(eventId, long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), true);
         return await service.Guests(eventId, groupId);
     });
     [HttpGet("seated-guests")] public Task<IActionResult> SeatedGuests(long eventId) => Run(eventId, false, async () => await service.SeatedGuests(eventId));
     public sealed record AssignRequest(bool Remove = false);
-    [HttpPut("{id:long}/guests/{guestId:long}")] public Task<IActionResult> Assign(long eventId, long id, long guestId, AssignRequest input) => Run(eventId, true, async () => await service.Assign(eventId, id, guestId, input.Remove));
+    [HttpPut("{id:long}/guests/{guestId:long}")] public Task<IActionResult> Assign(long eventId, long id, long guestId, AssignRequest input) => Run(eventId, false, async () => await service.AssignForUser(eventId, id, guestId, input.Remove, LoginId));
     [HttpGet("templates")] public Task<IActionResult> Templates(long eventId) => Run(eventId, false, async () => await service.Templates());
     public sealed record TemplateRequest(string Name);
     [HttpPost("templates")] public Task<IActionResult> SaveTemplate(long eventId, TemplateRequest input) => Run(eventId, true, async () => await service.SaveTemplate(eventId, input.Name));

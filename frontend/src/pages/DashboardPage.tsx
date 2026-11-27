@@ -159,11 +159,11 @@ export const DashboardPage: React.FC = () => {
         <div className="dashboard-title-block">
           <div className="dashboard-mobile-brand">
             <RmgLogo />
-            <AIMode />
           </div>
         </div>
 
         <div className="dashboard-header-actions">
+          <AIMode />
           <div className="dashboard-desktop-user">
             <UserMenu showRole={false} />
           </div>

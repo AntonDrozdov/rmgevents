@@ -4,7 +4,9 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Application.Entities;
+using Application.Repositories;
 using Application.Services;
+using Infrastructure.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -28,6 +30,52 @@ async Task Reject<T>(Func<Task> action, string label) where T : Exception
 }
 JsonElement Args(string value = "{}") => JsonSerializer.Deserialize<JsonElement>(value);
 string Error(object value) => JsonSerializer.SerializeToElement(value).GetProperty("error").GetString()!;
+
+var tagWrites = 0;
+var tagMembership = true;
+var tagEventArchived = false;
+var tagAdministrator = false;
+var tagPermissions = Stub<IPermissionService>.Create((method, _) => method.Name switch
+{
+    "GetUserGroupInEventAsync" => Task.FromResult<long?>(tagMembership ? 1 : null),
+    "HasPermissionAsync" => Task.FromResult(false),
+    _ => throw new NotSupportedException(method.Name)
+});
+var tagRepository = Stub<ITagRepository>.Create((method, _) => method.Name switch
+{
+    "ExistsByNameAsync" => Task.FromResult(false),
+    "AddAsync" => RecordTagWrite(),
+    "UpdateAsync" or "DeleteAsync" => RecordTagWrite(),
+    "GetByIdAsync" => Task.FromResult<Tag?>(new Tag { Id = 1, EventId = 1, Name = "Existing", Color = "#FFFFFF" }),
+    "SaveChangesAsync" => Task.CompletedTask,
+    _ => throw new NotSupportedException(method.Name)
+});
+Task RecordTagWrite() { tagWrites++; return Task.CompletedTask; }
+var tagGuard = Stub<IEventStateGuard>.Create((_, _) => tagEventArchived
+    ? Task.FromException(new InvalidOperationException("Archived")) : Task.CompletedTask);
+var tagLog = Stub<IEventLogService>.Create((_, _) => Task.CompletedTask);
+var tagUsers = Stub<IUserRepository>.Create((_, _) => Task.FromResult<User?>(tagMembership
+    ? new User { Name = "Test", Surname = "Test", Role = new Role { Name = tagAdministrator ? "Administrator" : "Creator" } }
+    : null));
+var tagService = new TagService(tagRepository, tagPermissions, tagGuard, tagLog, tagUsers);
+var newTag = await tagService.CreateTagAsync(1, 1, " New tag ", "#FFFFFF");
+Check(newTag.Name == "New tag" && tagWrites == 1, "event member without administrator permissions can create a tag");
+tagMembership = false;
+await Reject<UnauthorizedAccessException>(() => tagService.CreateTagAsync(1, 2, "Foreign tag", "#FFFFFF"), "nonmember cannot create tags");
+tagMembership = true;
+tagEventArchived = true;
+await Reject<InvalidOperationException>(() => tagService.CreateTagAsync(1, 1, "Archived tag", "#FFFFFF"), "archived event rejects tag creation");
+tagEventArchived = false;
+await Reject<UnauthorizedAccessException>(() => tagService.UpdateTagAsync(1, 1, 1, "Changed", "#FFFFFF"), "tag editing still requires management permission");
+await Reject<UnauthorizedAccessException>(() => tagService.DeleteTagAsync(1, 1, 1), "tag deletion still requires management permission");
+Check(tagWrites == 1, "rejected tag operations do not write data");
+tagAdministrator = true;
+await tagService.UpdateTagAsync(1, 1, 1, "Changed", "#FFFFFF");
+await tagService.DeleteTagAsync(1, 1, 1);
+Check(tagWrites == 3, "administrator can edit and delete tags");
+tagMembership = false;
+await Reject<UnauthorizedAccessException>(() => tagService.DeleteTagAsync(2, 1, 1), "administrator without event membership cannot delete tags");
+
 Check(JsonSerializer.Serialize(AssistantTools.Definitions).Contains("propose_actions"), "batch proposal tool is exposed to the model");
 
 Check(AssistantController.IsValidHistory([new("user", "Как пригласить гостя?")]), "valid question");

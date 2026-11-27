@@ -62,7 +62,8 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
                 throw new AssistantActionException(400, "Откройте мероприятие перед подготовкой этого действия.");
             member = await users.GetUserByLoginAndEventAsync(loginId, id);
             if (member is null) throw new AssistantActionException(403, "Нет доступа к мероприятию.");
-            if (permission is not null && !await permissions.HasPermissionAsync(loginId, id, permission))
+            if (permission is not null && !await permissions.HasPermissionAsync(loginId, id, permission) &&
+                !(operation == "restore_guest_to_saved" && await permissions.HasPermissionAsync(loginId, id, "create_guest")))
                 throw new AssistantActionException(403, $"Для действия требуется разрешение {permission}.");
         }
 
@@ -89,7 +90,8 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
         }
         if (eventId is not long id || await users.GetUserByLoginAndEventAsync(loginId, id) is null)
             throw new AssistantActionException(403, "Доступ к мероприятию был отозван.");
-        if (permission is not null && !await permissions.HasPermissionAsync(loginId, id, permission))
+        if (permission is not null && !await permissions.HasPermissionAsync(loginId, id, permission) &&
+            !(operation == "restore_guest_to_saved" && await permissions.HasPermissionAsync(loginId, id, "create_guest")))
             throw new AssistantActionException(403, $"Разрешение {permission} было отозвано.");
     }
 

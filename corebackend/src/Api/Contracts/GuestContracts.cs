@@ -30,7 +30,8 @@ public sealed record GuestDto(
     bool IsDeleted,
     DateTimeOffset? DeletedAt,
     long? DeletedByUserId,
-    string? DeletedByName);
+    string? DeletedByName,
+    string? ParentGuestStatus = null);
 
 public sealed record PublicGuestDto(
     string Name,
@@ -130,7 +131,8 @@ public sealed record GuestBulkSelectionRequest(
     List<long>? TagIds,
     List<long>? GroupIds,
     List<long>? CreatedByUserIds,
-    bool HasCompanions = false);
+    bool HasCompanions = false,
+    bool IncludeCompanions = false);
 
 public sealed record GuestBulkActionRequest(string Action, GuestBulkSelectionRequest Selection);
 public sealed record GuestBulkActionOptionDto(string Action, string Label, int EligibleCount);

@@ -328,6 +328,18 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
             query = query.Where(guest => selection.GuestIds.Contains(guest.Id));
         }
 
+        if (selection.IncludeCompanions)
+        {
+            var matchingGuestIds = query.Select(guest => guest.Id);
+            var selectedParentIds = query.Where(guest => !guest.ParentGuestId.HasValue && !selection.ExcludedGuestIds.Contains(guest.Id))
+                .Select(guest => guest.Id);
+            query = db.Guests.IgnoreQueryFilters().Where(guest => guest.EventId == eventId &&
+                ((matchingGuestIds.Contains(guest.Id) && (!guest.ParentGuestId.HasValue || !selection.ExcludedGuestIds.Contains(guest.ParentGuestId.Value))) ||
+                 selection.GuestIds.Contains(guest.Id) ||
+                 (!guest.IsDeleted && guest.ParentGuestId.HasValue && selectedParentIds.Contains(guest.ParentGuestId.Value))))
+                .Where(guest => !selection.ExcludedGuestIds.Contains(guest.Id));
+        }
+
         return await query
             .Include(guest => guest.Group)
             .Include(guest => guest.ParentGuest)
@@ -435,7 +447,7 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
     
     public async Task UpdateAsync(Application.Entities.Guest guest)
     {
-        db.Guests.Update(guest);
+        db.Entry(guest).State = EntityState.Modified;
         await Task.CompletedTask;
     }
 

@@ -34,6 +34,27 @@ public sealed class PlacementService(ApplicationDbContext db, IPermissionService
         });
     }
 
+    public async Task<T> GuestTransaction<T>(long guestId, Func<Task<T>> action, bool includeDeleted = false)
+    {
+        var query = includeDeleted ? db.Guests.IgnoreQueryFilters() : db.Guests;
+        var eventId = await query.AsNoTracking().Where(guest => guest.Id == guestId)
+            .Select(guest => (long?)guest.EventId).SingleOrDefaultAsync()
+            ?? throw new InvalidOperationException("Guest not found");
+        return await Transaction(eventId, async () =>
+        {
+            var guest = await query.SingleOrDefaultAsync(guest => guest.Id == guestId)
+                ?? throw new InvalidOperationException("Guest not found");
+            await db.Entry(guest).ReloadAsync();
+            if (guest.IsDeleted && !includeDeleted) throw new InvalidOperationException("Guest is deleted");
+            if (guest.ParentGuestId.HasValue)
+            {
+                var parent = await db.Guests.IgnoreQueryFilters().SingleOrDefaultAsync(item => item.Id == guest.ParentGuestId.Value);
+                if (parent is not null) await db.Entry(parent).ReloadAsync();
+            }
+            return await action();
+        });
+    }
+
     public async Task CheckAccess(long eventId, long loginId, bool write)
     {
         if (!(await permissions.GetUserGroupInEventAsync(loginId, eventId)).HasValue)
@@ -41,6 +62,11 @@ public sealed class PlacementService(ApplicationDbContext db, IPermissionService
         if (write)
         {
             await guard.EnsureActiveAsync(eventId);
+            var roleName = await db.Users.AsNoTracking()
+                .Where(user => user.LoginId == loginId && user.EventId == eventId)
+                .Select(user => user.Role!.Name).SingleOrDefaultAsync();
+            if (string.Equals(roleName, "Manager", StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException();
             if (!await permissions.HasPermissionAsync(loginId, eventId, "create_group"))
                 throw new UnauthorizedAccessException();
         }
@@ -535,6 +561,19 @@ public sealed class PlacementService(ApplicationDbContext db, IPermissionService
         .OrderBy(g => g.Name)
         .Select(g => new PlacementGuest(g.Id, g.Name, g.GuestCategory == null ? null : g.GuestCategory.Category!.Name, g.GroupId, g.Group!.Name, g.PlacementId, g.PlacementSeatNumber))
         .ToListAsync();
+
+    public Task<bool> AssignForUser(long eventId, long id, long guestId, bool remove, long loginId) => Transaction(eventId, async () =>
+    {
+        await guard.EnsureActiveAsync(eventId);
+        var userGroupId = await permissions.GetUserGroupInEventAsync(loginId, eventId);
+        if (!userGroupId.HasValue || !await permissions.HasPermissionAsync(loginId, eventId, "create_guest"))
+            throw new UnauthorizedAccessException();
+        var guest = await db.Guests.AsNoTracking().SingleOrDefaultAsync(item => item.Id == guestId && item.EventId == eventId)
+            ?? throw new InvalidOperationException("Гость не найден.");
+        if (!await permissions.IsGroupInUserScopeAsync(eventId, guest.GroupId, userGroupId.Value))
+            throw new UnauthorizedAccessException();
+        return await Assign(eventId, id, guestId, remove);
+    });
 
     public Task<bool> Assign(long eventId, long id, long guestId, bool remove) => Transaction(eventId, async () =>
     {

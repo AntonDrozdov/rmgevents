@@ -79,11 +79,9 @@ export const EventSettingsPage: React.FC<EventSettingsPageProps> = ({ children }
           Категории
         </NavLink>
       )}
-      {canOpenSettings && (
-        <NavLink className={tabClassName} to={`/events/${eventId}/tags`} onClick={() => setIsMobileMenuOpen(false)}>
-          Метки
-        </NavLink>
-      )}
+      <NavLink className={tabClassName} to={`/events/${eventId}/tags`} onClick={() => setIsMobileMenuOpen(false)}>
+        Метки
+      </NavLink>
       <NavLink className={tabClassName} to={`/events/${eventId}/logs`} onClick={() => setIsMobileMenuOpen(false)}>
         Логи
       </NavLink>
@@ -99,7 +97,6 @@ export const EventSettingsPage: React.FC<EventSettingsPageProps> = ({ children }
     <main className="settings-page">
       <aside className="settings-sidebar">
         <RmgLogo />
-        <AIMode key={eventId} />
         {renderTabs()}
       </aside>
 
@@ -108,15 +105,17 @@ export const EventSettingsPage: React.FC<EventSettingsPageProps> = ({ children }
           <div className="settings-title-block">
             <div className="settings-mobile-brand">
               <RmgLogo />
-              <AIMode key={eventId} />
             </div>
-            <button className="settings-dashboard-button" type="button" onClick={goToDashboard}>
-              ← Дашборд
-            </button>
-            <h2>{eventName}</h2>
+            <div className="settings-event-title-row">
+              <h2 title={eventName}>{eventName}</h2>
+              <button className="settings-dashboard-button" type="button" onClick={goToDashboard}>
+                ← Дашборд
+              </button>
+            </div>
           </div>
 
           <div className="settings-header-actions">
+            <AIMode key={eventId} />
             <div className="settings-desktop-user">
               <UserMenu />
             </div>

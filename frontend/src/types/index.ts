@@ -325,6 +325,7 @@ export interface GuestDto {
   groupId: number;
   parentGuestId?: number | null;
   parentGuestName?: string | null;
+  parentGuestStatus?: string | null;
   companionCount: number;
   groupName?: string | null;
   categoryId?: number | null;
@@ -366,6 +367,7 @@ export interface GuestBulkSelectionRequest {
   groupIds: number[];
   createdByUserIds: number[];
   hasCompanions: boolean;
+  includeCompanions?: boolean;
 }
 
 export interface GuestBulkActionOptionDto { action: string; label: string; eligibleCount: number; }
@@ -425,6 +427,16 @@ export interface CreateGuestRequest {
   groupId: number;
   categoryId?: number | null;
   tagIds?: number[];
+}
+
+export interface CreateGuestWithCompanionsRequest extends CreateGuestRequest {
+  companions: Omit<CompanionInput, "id">[];
+}
+
+export interface CreateGuestWithCompanionsResponse {
+  message: string;
+  guest: GuestDto;
+  companions: GuestDto[];
 }
 
 export interface ApproveGuestRequest {

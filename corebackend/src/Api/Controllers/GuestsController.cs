@@ -66,7 +66,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             guest.IsDeleted,
             guest.DeletedAt,
             guest.DeletedByUserId,
-            FormatUserName(guest.DeletedByUser));
+            FormatUserName(guest.DeletedByUser),
+            guest.ParentGuest?.Status);
 
     private static Application.Repositories.GuestSelection MapSelection(GuestBulkSelectionRequest request) => new(
         request.SelectAllMatching,
@@ -79,7 +80,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         request.TagIds ?? [],
         request.GroupIds ?? [],
         request.CreatedByUserIds ?? [],
-        request.HasCompanions);
+        request.HasCompanions,
+        request.IncludeCompanions);
 
     [HttpGet]
     public async Task<ActionResult<PagedResultDto<GuestDto>>> GetGuests(
@@ -116,7 +118,6 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         return guest == null || guest.EventId != eventId ? NotFound() : Ok(MapGuest(guest));
     }
 
-    [Authorize(Policy = "CanCreateGuest")]
     [HttpGet("{guestId:long}/companions")]
     public async Task<ActionResult<List<GuestDto>>> GetCompanions(long eventId, long guestId)
     {
@@ -127,7 +128,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             if (parent == null || parent.EventId != eventId) return NotFound();
             return Ok((await guestService.GetCompanionsAsync(guestId, loginId)).Select(MapGuest).ToList());
         }
-        catch (UnauthorizedAccessException ex) { return Forbid(ex.Message); }
+        catch (UnauthorizedAccessException ex) { return StatusCode(403, new { message = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(ex.Message); }
     }
 
@@ -307,7 +308,6 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         }
     }
 
-    [Authorize(Policy = "CanApproveGuest")]
     [HttpPost("{guestId}/restore-to-saved")]
     public async Task<ActionResult<GuestDto>> RestoreGuestToSaved(long eventId, long guestId)
     {
@@ -321,7 +321,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {

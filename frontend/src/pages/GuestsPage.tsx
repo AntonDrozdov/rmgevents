@@ -47,6 +47,7 @@ type GuestExportField = "id" | "name" | "email" | "phone" | "status" | "group" |
 type GuestImportIssue = { rowNumber: number; values: string[]; reason: string };
 type GuestImportResult = { importedCount: number; failedCount: number; issues: GuestImportIssue[] };
 type CompanionDraft = { id?: number; name: string; groupId: string; categoryId: string };
+const maxGuestCompanions = 50;
 
 const guestImportHeaders = ["Имя *", "Email", "Телефон", "Группа *", "Категория *", "Метки"] as const;
 
@@ -274,10 +275,15 @@ export const GuestsPage: React.FC = () => {
   const [selectedTicketTemplateId, setSelectedTicketTemplateId] = useState<number | null>(null);
   const [formData, setFormData] = useState(emptyForm());
   const [guestFormTab, setGuestFormTab] = useState<"guest" | "companions">("guest");
+  const [guestCreateTab, setGuestCreateTab] = useState<"manual" | "organization">("manual");
   const [companionDrafts, setCompanionDrafts] = useState<CompanionDraft[]>([]);
   const [savedCompanionDrafts, setSavedCompanionDrafts] = useState<CompanionDraft[]>([]);
   const [companionAddCount, setCompanionAddCount] = useState(1);
-  const [expandedCompanionParents, setExpandedCompanionParents] = useState<Set<number>>(new Set());
+  const [isCompanionCountOpen, setIsCompanionCountOpen] = useState(false);
+  const companionCountDialogRef = useRef<HTMLDialogElement>(null);
+  const [showCompanions, setShowCompanions] = useState(true);
+  const [companionVisibility, setCompanionVisibility] = useState<Record<number, boolean>>({});
+  const companionRequestVersion = useRef(0);
   const [companionsByParent, setCompanionsByParent] = useState<Record<number, GuestDto[]>>({});
   const [guestPlacementSeatNumber, setGuestPlacementSeatNumber] = useState<number | null>(null);
   const [guestPlacementTreeCollapsed, setGuestPlacementTreeCollapsed] = useState<Set<number>>(new Set());
@@ -302,6 +308,7 @@ export const GuestsPage: React.FC = () => {
   const [selectedGuestIds, setSelectedGuestIds] = useState<Set<number>>(new Set());
   const [selectAllMatchingGuests, setSelectAllMatchingGuests] = useState(false);
   const [excludedGuestIds, setExcludedGuestIds] = useState<Set<number>>(new Set());
+  const selectionGuestParents = useRef(new Map<number, number>());
   const [bulkSummary, setBulkSummary] = useState<GuestBulkSummaryDto | null>(null);
   const [bulkResult, setBulkResult] = useState<GuestBulkActionResultDto | null>(null);
   const [bulkLoading, setBulkLoading] = useState(false);
@@ -325,7 +332,7 @@ export const GuestsPage: React.FC = () => {
 
   const selectedEvent = useMemo(() => events.find((event) => String(event.id) === eventId) ?? currentEvent, [events, eventId, currentEvent]);
   const isArchived = selectedEvent?.isArchived ?? false;
-  const canCreateTags = (currentUser?.permissions.includes("create_event") ?? false) && !isArchived;
+  const canCreateTags = Boolean(currentUser) && !isArchived;
   const canCreate = (currentUser?.permissions.includes("create_guest") ?? false) && !isArchived;
   const canApprove = (currentUser?.permissions.includes("approve_guest") ?? false) && !isArchived;
   const isAdministrator = currentUser?.roleName.toLowerCase() === "administrator";
@@ -400,6 +407,23 @@ export const GuestsPage: React.FC = () => {
       editingGuest.tags.map((tag) => tag.id).sort((left, right) => left - right).join(",")
   );
   const companionDraftsDirty = JSON.stringify(companionDrafts) !== JSON.stringify(savedCompanionDrafts);
+  const remainingCompanionCount = Math.max(0, maxGuestCompanions - companionDrafts.length);
+  const canAddCompanions = editingGuest?.status !== "rejected";
+  const validCompanionAddCount = canAddCompanions && Number.isInteger(companionAddCount) && companionAddCount >= 1 && companionAddCount <= remainingCompanionCount;
+  useEffect(() => {
+    if (!isCompanionCountOpen) return;
+    const dialog = companionCountDialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [isCompanionCountOpen]);
+  useEffect(() => {
+    if (!isCreateModalOpen || editingGuest) return;
+    setCompanionDrafts((current) => current.map((companion) => ({
+      ...companion,
+      groupId: companion.groupId || formData.groupId,
+      categoryId: companion.categoryId || formData.categoryId,
+    })));
+  }, [isCreateModalOpen, editingGuest, formData.groupId, formData.categoryId]);
   const guestSearchValue = guestSearch.trim();
   const isGuestSearchActive = guestSearchValue.length >= 2;
   const visibleGuests = useMemo(() => {
@@ -407,18 +431,18 @@ export const GuestsPage: React.FC = () => {
     const result: Array<{ guest: GuestDto; isCompanion: boolean }> = [];
     const roots = guests.filter((guest) => !guest.parentGuestId || !guestsById.has(guest.parentGuestId));
     roots.forEach((parent) => {
+      if (parent.parentGuestId && !(companionVisibility[parent.parentGuestId] ?? showCompanions)) return;
       result.push({ guest: parent, isCompanion: Boolean(parent.parentGuestId) });
       if (parent.parentGuestId) return;
+      if (!(companionVisibility[parent.id] ?? showCompanions)) return;
       const listedCompanions = guests.filter((guest) => guest.parentGuestId === parent.id);
       const companions = isGuestSearchActive
         ? listedCompanions
-        : expandedCompanionParents.has(parent.id)
-          ? companionsByParent[parent.id] ?? listedCompanions
-          : [];
+        : companionsByParent[parent.id] ?? listedCompanions;
       companions.forEach((companion) => result.push({ guest: companion, isCompanion: true }));
     });
     return result;
-  }, [companionsByParent, expandedCompanionParents, guests, isGuestSearchActive]);
+  }, [companionsByParent, companionVisibility, showCompanions, guests, isGuestSearchActive]);
   const totalPages = Math.max(1, Math.ceil(totalGuestCount / pageSize));
   const pageStart = totalGuestCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
   const pageEnd = Math.min(currentPage * pageSize, totalGuestCount);
@@ -456,12 +480,19 @@ export const GuestsPage: React.FC = () => {
     groupIds: guestGroupFilters.map(Number),
     createdByUserIds: guestResponsibleFilters.map(Number),
     hasCompanions: hasCompanionsFilter,
+    includeCompanions: true,
   }), [selectAllMatchingGuests, selectedGuestIds, excludedGuestIds, debouncedGuestSearch, guestStatusFilters, includeDeletedGuests, guestCategoryFilters, guestTagFilters, guestGroupFilters, guestResponsibleFilters, hasCompanionsFilter]);
 
-  const isGuestSelected = (guestId: number) => selectAllMatchingGuests
-    ? !excludedGuestIds.has(guestId)
-    : selectedGuestIds.has(guestId);
-  const selectedOnPage = guests.filter((guest) => isGuestSelected(guest.id)).length;
+  const isGuestSelected = (guest: GuestDto) => {
+    if (excludedGuestIds.has(guest.id)) return false;
+    if (selectedGuestIds.has(guest.id)) return true;
+    if (guest.parentGuestId) {
+      if (excludedGuestIds.has(guest.parentGuestId)) return false;
+      if (selectedGuestIds.has(guest.parentGuestId)) return true;
+    }
+    return selectAllMatchingGuests;
+  };
+  const selectedOnPage = visibleGuests.filter(({ guest }) => isGuestSelected(guest)).length;
   const selectedGuestCount = bulkSummary?.selectedCount ?? (selectAllMatchingGuests
     ? Math.max(0, totalGuestCount - excludedGuestIds.size)
     : selectedGuestIds.size);
@@ -470,6 +501,7 @@ export const GuestsPage: React.FC = () => {
 
   const loadData = async () => {
     if (!eventId) return;
+    companionRequestVersion.current++;
     setLoading(true);
     setError("");
     try {
@@ -487,6 +519,7 @@ export const GuestsPage: React.FC = () => {
         sortBy: guestSortBy ?? undefined,
         sortDirection: guestSortBy ? guestSortDirection : undefined,
       });
+      setCompanionsByParent({});
       setGuests(guestPage.items);
       setTotalGuestCount(guestPage.totalCount);
       setCurrentPage(guestPage.page);
@@ -759,7 +792,34 @@ export const GuestsPage: React.FC = () => {
   useEffect(() => { loadData(); }, [eventId, currentPage, pageSize, debouncedGuestSearch, guestStatusFilters, guestCategoryFilters, guestTagFilters, guestGroupFilters, guestResponsibleFilters, hasCompanionsFilter, includeDeletedGuests, guestSortBy, guestSortDirection]);
 
   useEffect(() => {
+    setShowCompanions(true);
+    setCompanionVisibility({});
+    setCompanionsByParent({});
+    companionRequestVersion.current++;
+  }, [eventId]);
+
+  useEffect(() => {
+    if (!eventId || loading || isGuestSearchActive) return;
+    const parents = guests.filter((guest) => String(guest.eventId) === eventId && !guest.parentGuestId && guest.companionCount > 0
+      && (companionVisibility[guest.id] ?? showCompanions));
+    if (parents.length === 0) return;
+    let active = true;
+    const requestVersion = ++companionRequestVersion.current;
+    void Promise.allSettled(parents.map((parent) => apiClient.getGuestCompanions(eventId, parent.id))).then((results) => {
+      if (!active || requestVersion !== companionRequestVersion.current) return;
+      const loaded: Record<number, GuestDto[]> = {};
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") loaded[parents[index].id] = result.value;
+      });
+      setCompanionsByParent((current) => ({ ...current, ...loaded }));
+      if (results.some((result) => result.status === "rejected")) setError("Не удалось загрузить часть сопровождающих. Скрытие и повторный показ обновят список.");
+    });
+    return () => { active = false; };
+  }, [eventId, loading, guests, isGuestSearchActive, companionVisibility, showCompanions]);
+
+  useEffect(() => {
     setSelectedGuestIds(new Set());
+    selectionGuestParents.current.clear();
     setExcludedGuestIds(new Set());
     setSelectAllMatchingGuests(false);
     setBulkSummary(null);
@@ -768,22 +828,23 @@ export const GuestsPage: React.FC = () => {
 
   useEffect(() => {
     if (pageSelectionCheckbox.current) {
-      pageSelectionCheckbox.current.indeterminate = selectedOnPage > 0 && selectedOnPage < guests.length;
+      pageSelectionCheckbox.current.indeterminate = selectedOnPage > 0 && selectedOnPage < visibleGuests.length;
     }
-  }, [selectedOnPage, guests.length]);
+  }, [selectedOnPage, visibleGuests.length]);
 
   useEffect(() => {
     if (!eventId || (!selectAllMatchingGuests && selectedGuestIds.size === 0)) {
       setBulkSummary(null);
       return;
     }
+    let active = true;
     const timeout = window.setTimeout(() => {
       void apiClient.getGuestBulkSummary(eventId, bulkSelection)
-        .then(setBulkSummary)
-        .catch((err) => { console.error(err); setError("Не удалось определить доступные массовые действия."); });
+        .then((summary) => { if (active) setBulkSummary(summary); })
+        .catch((err) => { if (active) { console.error(err); setError("Не удалось определить доступные массовые действия."); } });
     }, 150);
-    return () => window.clearTimeout(timeout);
-  }, [eventId, bulkSelection, selectAllMatchingGuests, selectedGuestIds.size]);
+    return () => { active = false; window.clearTimeout(timeout); };
+  }, [eventId, bulkSelection, selectAllMatchingGuests, selectedGuestIds.size, guests, companionsByParent]);
 
   useEffect(() => {
     if (!eventId) return;
@@ -870,6 +931,21 @@ export const GuestsPage: React.FC = () => {
   ]);
 
   const applyGuestUpdate = (updatedGuest: GuestDto) => {
+    companionRequestVersion.current++;
+    const updateCachedGuest = (guest: GuestDto) => {
+      if (guest.id === updatedGuest.id) return updatedGuest;
+      if (guest.parentGuestId === updatedGuest.id) return {
+        ...guest,
+        parentGuestStatus: updatedGuest.status,
+        status: updatedGuest.status === "rejected" ? "rejected" : guest.status,
+      };
+      return guest;
+    };
+    setCompanionsByParent((current) => Object.fromEntries(
+      Object.entries(current).map(([parentId, companions]) => [parentId, companions.map(updateCachedGuest)])
+    ));
+    setGuests((current) => current.map(updateCachedGuest));
+    setEditingGuest((current) => current?.id === updatedGuest.id ? updatedGuest : current);
     const matchesStatus = guestStatusFilters.length === 0 || guestStatusFilters.includes(updatedGuest.status);
     const matchesCategory = guestCategoryFilters.length === 0 || (updatedGuest.categoryId != null && guestCategoryFilters.includes(String(updatedGuest.categoryId)));
     const matchesTag = guestTagFilters.length === 0 || updatedGuest.tags.some((tag) => guestTagFilters.includes(String(tag.id)));
@@ -879,11 +955,6 @@ export const GuestsPage: React.FC = () => {
       void loadData();
       return;
     }
-
-    setGuests((current) => current.map((guest) =>
-      guest.id === updatedGuest.id ? updatedGuest : guest));
-    setEditingGuest((current) =>
-      current?.id === updatedGuest.id ? updatedGuest : current);
   };
 
   const loadFormLookups = async () => {
@@ -1064,6 +1135,12 @@ export const GuestsPage: React.FC = () => {
   };
 
   const openCreateModal = async () => {
+    setGuestCreateTab("manual");
+    setGuestFormTab("guest");
+    setCompanionDrafts([]);
+    setSavedCompanionDrafts([]);
+    setCompanionAddCount(1);
+    setIsCompanionCountOpen(false);
     setNewTagName("");
     setNewTagError("");
     setError("");
@@ -1081,7 +1158,6 @@ export const GuestsPage: React.FC = () => {
       setGuestPlacementSeatNumber(null);
       setGuestPlacementTreeCollapsed(new Set(placements.map((placement) => placement.id)));
       setIsCreateModalOpen(true);
-      void loadOrganizationTree();
     } catch (err) {
       setError("Не удалось загрузить данные формы гостя.");
       console.error(err);
@@ -1129,8 +1205,12 @@ export const GuestsPage: React.FC = () => {
   };
 
   const addCompanions = () => {
-    const count = Math.max(1, Math.min(50, Math.floor(Number(companionAddCount) || 1)));
+    if (saving || !validCompanionAddCount) return;
     setCompanionDrafts((current) => {
+      const count = Math.min(
+        Math.max(0, maxGuestCompanions - current.length),
+        Math.max(1, Math.floor(Number(companionAddCount) || 1))
+      );
       const next = [...current];
       for (let index = 0; index < count; index++) {
         const number = next.length + 1;
@@ -1142,6 +1222,8 @@ export const GuestsPage: React.FC = () => {
       }
       return next;
     });
+    companionCountDialogRef.current?.close();
+    setIsCompanionCountOpen(false);
   };
 
   const updateCompanionDraft = (index: number, patch: Partial<CompanionDraft>) => {
@@ -1152,24 +1234,17 @@ export const GuestsPage: React.FC = () => {
     setCompanionDrafts((current) => current.filter((_, itemIndex) => itemIndex !== index));
   };
 
-  const toggleCompanions = async (parent: GuestDto) => {
-    if (expandedCompanionParents.has(parent.id)) {
-      setExpandedCompanionParents((current) => {
-        const next = new Set(current);
-        next.delete(parent.id);
-        return next;
-      });
-      return;
-    }
-    try {
-      const companions = companionsByParent[parent.id] ?? await apiClient.getGuestCompanions(eventId, parent.id);
-      setCompanionsByParent((current) => ({ ...current, [parent.id]: companions }));
-      setExpandedCompanionParents((current) => new Set(current).add(parent.id));
-    } catch {
-      setError("Не удалось загрузить сопровождающих гостя.");
-    }
+  const toggleCompanions = (parent: GuestDto) => {
+    setCompanionVisibility((current) => ({
+      ...current,
+      [parent.id]: !(current[parent.id] ?? showCompanions),
+    }));
   };
 
+  const toggleAllCompanions = () => {
+    setShowCompanions((current) => !current);
+    setCompanionVisibility({});
+  };
   const selectGuestPlacementSeat = (placementId: number, seatNumber: number) => {
     setFormData((current) => ({ ...current, placementId: String(placementId) }));
     setGuestPlacementSeatNumber(seatNumber);
@@ -1235,6 +1310,7 @@ export const GuestsPage: React.FC = () => {
 
   const closeForm = () => {
     if (saving || creatingTagRef.current) return;
+    setIsCompanionCountOpen(false);
     setIsCreateModalOpen(false);
     setEditingGuest(null);
     setFormData(emptyForm());
@@ -1289,11 +1365,32 @@ export const GuestsPage: React.FC = () => {
     }));
   };
 
+  const clearOrganizationPersonForGuest = () => {
+    setSelectedOrganizationEmployeeId(null);
+    setSelectedOrganizationEmployeePosition("");
+    setFormData((current) => ({ ...current, name: "", email: "", phone: "" }));
+    setError("");
+  };
+
   const submitGuest = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving || creatingTagRef.current || editingGuest?.isDeleted) return;
+    if (!formData.name.trim() || !formData.groupId) {
+      setError("Укажите имя и группу основного гостя.");
+      setGuestFormTab("guest");
+      return;
+    }
     if (!formData.categoryId) {
       setError("Выберите категорию гостя.");
+      setGuestFormTab("guest");
+      return;
+    }
+    const emailInput = document.createElement("input");
+    emailInput.type = "email";
+    emailInput.value = formData.email.trim();
+    if (!emailInput.checkValidity()) {
+      setError("Проверьте email основного гостя.");
+      setGuestFormTab("guest");
       return;
     }
     if (formData.tagIds.length > 4) {
@@ -1301,6 +1398,11 @@ export const GuestsPage: React.FC = () => {
       return;
     }
     if (editingGuest && !isGuestEditDirty && !companionDraftsDirty) return;
+    if (companionDrafts.length > maxGuestCompanions) {
+      setError("У гостя может быть не более 50 сопровождающих.");
+      setGuestFormTab("companions");
+      return;
+    }
     if (companionDrafts.some((companion) => !companion.name.trim() || !companion.groupId || !companion.categoryId)) {
       setError("Заполните ФИО, группу и категорию каждого сопровождающего.");
       setGuestFormTab("companions");
@@ -1318,20 +1420,22 @@ export const GuestsPage: React.FC = () => {
       placementId: Number(formData.placementId) || null,
       placementSeatNumber: guestPlacementSeatNumber ?? undefined,
     };
+    const companions: CompanionInput[] = companionDrafts.map((companion) => ({
+      id: companion.id,
+      name: companion.name.trim(),
+      groupId: Number(companion.groupId),
+      categoryId: Number(companion.categoryId),
+    }));
     try {
       const isCreatingGuest = !editingGuest;
       if (editingGuest) {
         if (isGuestEditDirty) await apiClient.updateGuest(eventId, editingGuest.id, request);
         if (!editingGuest.parentGuestId && companionDraftsDirty) {
-          const companions: CompanionInput[] = companionDrafts.map((companion) => ({
-            id: companion.id,
-            name: companion.name.trim(),
-            groupId: Number(companion.groupId),
-            categoryId: Number(companion.categoryId),
-          }));
           const savedCompanions = await apiClient.saveGuestCompanions(eventId, editingGuest.id, companions);
           setCompanionsByParent((current) => ({ ...current, [editingGuest.id]: savedCompanions }));
         }
+      } else if (companions.length > 0) {
+        await apiClient.createGuestWithCompanions(eventId, { ...request, companions });
       } else {
         await apiClient.createGuest(eventId, request);
       }
@@ -1430,51 +1534,52 @@ export const GuestsPage: React.FC = () => {
     } finally { setSaving(false); }
   };
 
-  const toggleGuestSelection = (guestId: number) => {
+  const updateGuestSelection = (selectionGuests: GuestDto[], select: boolean) => {
+    const affectedIds = new Set(selectionGuests.map((guest) => guest.id));
+    const parentIds = new Set(selectionGuests.filter((guest) => !guest.parentGuestId).map((guest) => guest.id));
+    selectionGuests.forEach((guest) => {
+      if (guest.parentGuestId) selectionGuestParents.current.set(guest.id, guest.parentGuestId);
+    });
+    selectionGuestParents.current.forEach((parentId, guestId) => {
+      if (parentIds.has(parentId)) affectedIds.add(guestId);
+    });
     setBulkResult(null);
-    if (selectAllMatchingGuests) {
-      setExcludedGuestIds((current) => {
-        const next = new Set(current);
-        if (next.has(guestId)) next.delete(guestId); else next.add(guestId);
-        return next;
-      });
-      return;
-    }
+    setBulkSummary(null);
     setSelectedGuestIds((current) => {
       const next = new Set(current);
-      if (next.has(guestId)) next.delete(guestId); else next.add(guestId);
+      affectedIds.forEach((id) => next.delete(id));
+      if (select) selectionGuests.forEach((guest) => next.add(guest.id));
+      return next;
+    });
+    setExcludedGuestIds((current) => {
+      const next = new Set(current);
+      affectedIds.forEach((id) => next.delete(id));
+      if (!select) selectionGuests.forEach((guest) => next.add(guest.id));
       return next;
     });
   };
 
+  const toggleGuestSelection = (guest: GuestDto) => {
+    updateGuestSelection([guest], !isGuestSelected(guest));
+  };
+
   const toggleCurrentPageSelection = () => {
-    setBulkResult(null);
-    const selectPage = selectedOnPage < guests.length;
-    if (selectAllMatchingGuests) {
-      setExcludedGuestIds((current) => {
-        const next = new Set(current);
-        guests.forEach((guest) => selectPage ? next.delete(guest.id) : next.add(guest.id));
-        return next;
-      });
-    } else {
-      setSelectedGuestIds((current) => {
-        const next = new Set(current);
-        guests.forEach((guest) => selectPage ? next.add(guest.id) : next.delete(guest.id));
-        return next;
-      });
-    }
+    updateGuestSelection(visibleGuests.map(({ guest }) => guest), selectedOnPage < visibleGuests.length);
   };
 
   const selectAllMatching = () => {
     setSelectAllMatchingGuests(true);
     setSelectedGuestIds(new Set());
+    selectionGuestParents.current.clear();
     setExcludedGuestIds(new Set());
+    setBulkSummary(null);
     setBulkResult(null);
   };
 
   const clearGuestSelection = () => {
     setSelectAllMatchingGuests(false);
     setSelectedGuestIds(new Set());
+    selectionGuestParents.current.clear();
     setExcludedGuestIds(new Set());
     setBulkSummary(null);
   };
@@ -1487,6 +1592,8 @@ export const GuestsPage: React.FC = () => {
       const result = await apiClient.executeGuestBulkAction(eventId, action, bulkSelection);
       setBulkActionToConfirm(null);
       setBulkResult(result);
+      companionRequestVersion.current++;
+      setCompanionsByParent({});
       clearGuestSelection();
       await loadData();
     } catch (err) {
@@ -1499,14 +1606,14 @@ export const GuestsPage: React.FC = () => {
   };
 
   const canApproveGuest = (guest: GuestDto) => {
-    if (!canApprove) return false;
+    if (!canApprove || guest.parentGuestStatus === "rejected") return false;
     return guest.status === "on_review" ||
       (guest.status === "admin_review" && isAdministrator);
   };
   const canRejectGuest = (guest: GuestDto) => canApprove && guest.status !== "saved" && guest.status !== "rejected";
-  const canSubmitGuest = (guest: GuestDto) => canCreate && guest.status === "saved";
-  const canInviteGuest = (guest: GuestDto) => canCreate && guest.status === "approved";
-  const canReturnGuest = (guest: GuestDto) => canApprove && guest.status === "rejected";
+  const canSubmitGuest = (guest: GuestDto) => canCreate && guest.parentGuestStatus !== "rejected" && guest.status === "saved";
+  const canInviteGuest = (guest: GuestDto) => canCreate && guest.parentGuestStatus !== "rejected" && guest.status === "approved";
+  const canReturnGuest = (guest: GuestDto) => (canApprove || canCreate) && guest.parentGuestStatus !== "rejected" && guest.status === "rejected";
   const canManageGuest = (_guest: GuestDto) => canCreate;
 
   const renderWorkflow = (guest: GuestDto) => {
@@ -1562,7 +1669,7 @@ export const GuestsPage: React.FC = () => {
   };
 
   return <div className="tab-content">
-    <div className="section-heading guests-heading canvas-section-heading"><div className="section-title-row"><h2>Гости</h2><span className="badge">Всего: {totalGuestCount}</span></div><div className="section-actions">{canCreate && <button className="primary-button create-action-button guest-create-button" onClick={openCreateModal}>Добавить гостя</button>}</div></div>
+    <div className="section-heading guests-heading canvas-section-heading"><div className="section-title-row"><h2>Гости</h2><span className="badge">Всего: {totalGuestCount}</span></div><div className="section-actions"><button type="button" className="secondary-button" aria-pressed={!showCompanions} onClick={toggleAllCompanions}>{showCompanions ? "Скрыть сопровождающих" : "Показать сопровождающих"}</button>{canCreate && <button className="primary-button create-action-button guest-create-button" onClick={openCreateModal}>Добавить гостя</button>}</div></div>
     {error && !isCreateModalOpen && !editingGuest && !deleteGuest && <div className="alert alert-error">{error}</div>}
     {isArchived && <div className="alert alert-info">Мероприятие завершено. Просмотр и поиск доступны, изменения — только после возврата в активные.</div>}
     <section className="panel guests-table-panel">
@@ -1605,8 +1712,9 @@ export const GuestsPage: React.FC = () => {
         {bulkResult.reasons.length > 0 && <span className="bulk-result-reasons">{bulkResult.reasons.map((reason) => `${reason.reason}: ${reason.count}`).join("; ")}</span>}
       </div>}
       {loading ? <div className="empty-state compact">Загрузка...</div> : totalGuestCount === 0 && !debouncedGuestSearch && activeFiltersCount === 0 ? <div className="empty-state compact">Гостей пока нет.</div> : totalGuestCount === 0 ? <div className="empty-state compact">По фильтрам ничего не найдено.</div> : <>
+        {!showCompanions && visibleGuests.length === 0 && guests.length > 0 && <div className="empty-state compact">На этой странице только сопровождающие. Включите их показ кнопкой выше.</div>}
         <div className="table-wrap guests-table-wrap"><table><thead><tr>
-          <th className="guest-selection-column"><input ref={pageSelectionCheckbox} type="checkbox" checked={guests.length > 0 && selectedOnPage === guests.length} onChange={toggleCurrentPageSelection} aria-label="Выбрать гостей на текущей странице" /></th>
+          <th className="guest-selection-column"><input ref={pageSelectionCheckbox} type="checkbox" checked={visibleGuests.length > 0 && selectedOnPage === visibleGuests.length} onChange={toggleCurrentPageSelection} aria-label="Выбрать гостей на текущей странице" /></th>
           {sortableGuestHeader("name", "Имя")}<th>Email</th>{sortableGuestHeader("category", "Категория")}<th>Метки</th>{sortableGuestHeader("status", "Статус")}{sortableGuestHeader("group", "Группа")}{sortableGuestHeader("placement", "Место")}{sortableGuestHeader("createdBy", "Кто добавил", "guest-created-by-column")}<th className="actions-column guest-actions-header" aria-label="Действия">
             {selectedGuestCount > 0 && <details className="guest-bulk-menu">
               <summary title={`Массовые операции для ${selectedGuestCount} выбранных гостей`} aria-label={`Массовые операции для ${selectedGuestCount} выбранных гостей`}>
@@ -1614,7 +1722,7 @@ export const GuestsPage: React.FC = () => {
               </summary>
               <div className="guest-bulk-menu-dropdown" role="menu">
                 {bulkLoading ? <span className="guest-bulk-menu-hint">Подготавливаем операции...</span> : <>
-                  {!selectAllMatchingGuests && selectedOnPage === guests.length && guests.length > 0 && totalGuestCount > selectedGuestIds.size && <button type="button" className="guest-bulk-menu-select-all" onClick={(event) => { selectAllMatching(); (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open"); }}>Выбрать всех по текущему поиску и фильтрам ({totalGuestCount})</button>}
+                  {!selectAllMatchingGuests && selectedOnPage === visibleGuests.length && visibleGuests.length > 0 && totalGuestCount > selectedGuestIds.size && <button type="button" className="guest-bulk-menu-select-all" onClick={(event) => { selectAllMatching(); (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open"); }}>Выбрать всех по текущему поиску и фильтрам ({totalGuestCount})</button>}
                   {selectAllMatchingGuests && <span className="guest-bulk-menu-hint">Выбраны все по текущему поиску и фильтрам.</span>}
                   {bulkActions.length > 0 ? bulkActions.map((action) => <button
                     key={action.action}
@@ -1638,17 +1746,17 @@ export const GuestsPage: React.FC = () => {
           const guestPlacement = guest.placementId ? placements.find((placement) => placement.id === guest.placementId) : null;
           const guestPlace = guestPlacement ? { placement: guestPlacement.name, seat: guest.placementSeatNumber ? `Место ${seatLabel(guestPlacement, guest.placementSeatNumber)}` : null } : null;
           return <tr className={`table-hover-row${canEdit ? " table-editable-row" : ""}${guest.isDeleted ? " guest-row-deleted" : ""}${isCompanion ? " guest-companion-row" : ""}`} key={guest.id} tabIndex={canEdit ? 0 : undefined} onClick={canEdit ? (event) => { if (!(event.target as HTMLElement).closest("button, a, input, select, textarea")) openEditModal(guest); } : undefined} onKeyDown={canEdit ? (event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void openEditModal(guest); } } : undefined}>
-            <td className="guest-selection-column"><input type="checkbox" checked={isGuestSelected(guest.id)} onChange={() => toggleGuestSelection(guest.id)} onClick={(event) => event.stopPropagation()} aria-label={`Выбрать гостя ${guest.name}`} /></td>
-            <td><span className="guest-name-cell">{!isCompanion && guest.companionCount > 0 && <button type="button" className="icon-button guest-companions-toggle" title={expandedCompanionParents.has(guest.id) ? "Свернуть сопровождающих" : "Показать сопровождающих"} aria-label={expandedCompanionParents.has(guest.id) ? "Свернуть сопровождающих" : "Показать сопровождающих"} onClick={(event) => { event.stopPropagation(); void toggleCompanions(guest); }}><CompanionsIcon /></button>}{guest.name}{guest.isDeleted && <small>Удалён</small>}</span></td><td>{guest.email || "-"}</td>
+            <td className="guest-selection-column"><input type="checkbox" checked={isGuestSelected(guest)} onChange={() => toggleGuestSelection(guest)} onClick={(event) => event.stopPropagation()} aria-label={`Выбрать гостя ${guest.name}`} /></td>
+            <td><span className="guest-name-cell">{!isCompanion && guest.companionCount > 0 && <button type="button" className="icon-button guest-companions-toggle" aria-expanded={companionVisibility[guest.id] ?? showCompanions} title={(companionVisibility[guest.id] ?? showCompanions) ? "Свернуть сопровождающих" : "Показать сопровождающих"} aria-label={(companionVisibility[guest.id] ?? showCompanions) ? "Свернуть сопровождающих" : "Показать сопровождающих"} onClick={(event) => { event.stopPropagation(); toggleCompanions(guest); }}><CompanionsIcon /></button>}{guest.name}{guest.isDeleted && <small>Удалён</small>}</span></td><td>{guest.email || "-"}</td>
             <td>{guest.categoryName ? <span className="category-arrow"><span className="category-dot" style={{ backgroundColor: guest.categoryColor ?? "#2f6f87" }} aria-hidden="true" />{guest.categoryName}</span> : "-"}</td>
             <td>{guest.tags.length > 0 ? <div className="guest-tags-cell">{guest.tags.map((tag) => <span className="tag-badge" key={tag.id}>{tag.name}</span>)}</div> : "-"}</td>
             <td>{guest.isDeleted ? <span className="status deleted">Удалён</span> : <div className="guest-status-actions">{nextAction ? <button className={`status status-action-button ${guest.status}`} type="button" onClick={nextAction} title={nextActionLabel}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span><span className="status-next">{nextActionLabel}</span></button> : <span className={`status ${guest.status}`}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span></span>}{showReject && <button className="icon-button icon-button-warning guest-reject-button" onClick={() => updateGuestStatus(guest.id, false)} title="Отклонить"><RejectIcon /></button>}</div>}</td>
             <td>{guest.groupName || guest.groupId}</td><td>{guestPlace ? <span className="guest-table-detail"><span>{guestPlace.placement}</span>{guestPlace.seat && <small>{guestPlace.seat}</small>}</span> : "—"}</td>
             <td className="guest-created-by-column">{guest.createdByName ? <span className="guest-created-by-name" title={guest.createdByName}>{guest.createdByName}</span> : "—"}</td>
-            <td className="actions-column">{canManageGuest(guest) ? <div className="table-icon-actions">{guest.isDeleted ? <button className="secondary-button guest-restore-button" type="button" disabled={saving} onClick={() => void restoreDeletedGuest(guest.id)}>Восстановить</button> : <>{canDownloadGuestTicket(guest) && <button className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать билет"><TicketIcon /></button>}<button className="icon-button" onClick={() => setQrGuest(guest)} title="Открыть QR-код"><QrIcon /></button><button className="icon-button" onClick={() => openEditModal(guest)} title="Редактировать"><EditIcon /></button><button className="icon-button icon-button-danger" onClick={() => setDeleteGuest(guest)} title="Удалить"><DeleteIcon /></button></>}</div> : "-"}</td>
+            <td className="actions-column">{canManageGuest(guest) ? <div className="table-icon-actions">{guest.isDeleted ? <button className="secondary-button guest-restore-button" type="button" disabled={saving || guest.parentGuestStatus === "rejected"} onClick={() => void restoreDeletedGuest(guest.id)}>Восстановить</button> : <>{canDownloadGuestTicket(guest) && <button className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать билет"><TicketIcon /></button>}<button className="icon-button" onClick={() => setQrGuest(guest)} title="Открыть QR-код"><QrIcon /></button><button className="icon-button" onClick={() => openEditModal(guest)} title="Редактировать"><EditIcon /></button><button className="icon-button icon-button-danger" onClick={() => setDeleteGuest(guest)} title="Удалить"><DeleteIcon /></button></>}</div> : "-"}</td>
           </tr>;
         })}</tbody></table></div>
-        <div className="pagination-row"><div className="pagination-summary">Показаны {pageStart}-{pageEnd} из {totalGuestCount}</div><label className="pagination-size"><span>На странице</span><select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setCurrentPage(1); }} disabled={loading}><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select></label><div className="pagination-actions"><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.max(1, value - 1))} disabled={loading || !canGoPreviousPage}>Назад</button><span className="pagination-current">Страница {currentPage} из {totalPages}</span><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.min(totalPages, value + 1))} disabled={loading || !canGoNextPage}>Вперёд</button></div></div>
+        <div className="pagination-row"><div className="pagination-summary">Показаны {pageStart}-{pageEnd} из {totalGuestCount} · Всего: {totalGuestCount}</div><label className="pagination-size"><span>На странице</span><select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setCurrentPage(1); }} disabled={loading}><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select></label><div className="pagination-actions"><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.max(1, value - 1))} disabled={loading || !canGoPreviousPage}>Назад</button><span className="pagination-current">Страница {currentPage} из {totalPages}</span><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.min(totalPages, value + 1))} disabled={loading || !canGoNextPage}>Вперёд</button></div></div>
       </>}
     </section>
 
@@ -1768,10 +1876,17 @@ export const GuestsPage: React.FC = () => {
       <div className="modal-actions"><button type="button" className="secondary-button" disabled={importingGuests} onClick={() => setIsImportModalOpen(false)}>Закрыть</button></div>
     </Modal>}
 
-    {(isCreateModalOpen || editingGuest) && <Modal className={`guest-form-modal${isCreateModalOpen && !editingGuest ? " guest-create-form-modal" : ""}`} title={editingGuest?.isDeleted ? "Удалённый гость" : editingGuest ? "Редактировать гостя" : "Добавить гостя"} description={editingGuest?.isDeleted ? "Данные доступны только для просмотра. Восстановите гостя, чтобы снова редактировать его." : editingGuest?.parentGuestId ? "Сопровождающий для: " + (editingGuest.parentGuestName ?? "родительского гостя") : editingGuest ? undefined : "Гость будет сохранён в выбранной группе."} onClose={closeForm}>{error && <div className="alert alert-error">{error}</div>}<form className={`form guest-edit-form guest-edit-form-with-tags${isCreateModalOpen && !editingGuest ? " guest-create-form-modal" : ""}${editingGuest?.isDeleted ? " guest-form-readonly" : ""}${guestFormTab === "companions" ? " guest-companions-form" : ""}`} onSubmit={submitGuest}><fieldset className="guest-form-fieldset" disabled={saving || Boolean(editingGuest?.isDeleted)}>
+    {(isCreateModalOpen || editingGuest) && <Modal className={`guest-form-modal${isCreateModalOpen && !editingGuest ? " guest-create-form-modal" : ""}`} title={editingGuest?.isDeleted ? "Удалённый гость" : editingGuest ? "Редактировать гостя" : "Добавить гостя"} description={editingGuest?.isDeleted ? "Данные доступны только для просмотра. Восстановите гостя, чтобы снова редактировать его." : editingGuest?.parentGuestId ? "Сопровождающий для: " + (editingGuest.parentGuestName ?? "родительского гостя") : editingGuest ? undefined : "Гость будет сохранён в выбранной группе."} onClose={closeForm}>{error && <div className="alert alert-error">{error}</div>}<form className={`form guest-edit-form guest-edit-form-with-tags${isCreateModalOpen && !editingGuest ? ` guest-create-form${isAdministrator && guestCreateTab === "organization" ? " guest-create-form-with-person-picker" : ""}` : ""}${editingGuest?.isDeleted ? " guest-form-readonly" : ""}${guestFormTab === "companions" ? " guest-companions-form" : ""}`} onSubmit={submitGuest}><fieldset className="guest-form-fieldset" disabled={saving || Boolean(editingGuest?.isDeleted)}>
       {editingGuest && !editingGuest.parentGuestId && !editingGuest.isDeleted && <div className="group-edit-tabs guest-form-tabs" role="tablist" aria-label="Разделы карточки гостя"><button type="button" role="tab" aria-selected={guestFormTab === "guest"} className={`group-edit-tab${guestFormTab === "guest" ? " active" : ""}`} onClick={() => setGuestFormTab("guest")}>Гость</button><button type="button" role="tab" aria-selected={guestFormTab === "companions"} className={`group-edit-tab${guestFormTab === "companions" ? " active" : ""}`} onClick={() => setGuestFormTab("companions")}>Сопровождающие ({companionDrafts.length})</button></div>}
-      {guestFormTab === "guest" && <>
       {isCreateModalOpen && !editingGuest && (
+        <div className="group-edit-tabs guest-form-tabs guest-create-tabs" role="tablist" aria-label="Разделы создания гостя">
+          <button type="button" role="tab" aria-selected={guestFormTab === "guest" && guestCreateTab === "manual"} className={`group-edit-tab${guestFormTab === "guest" && guestCreateTab === "manual" ? " active" : ""}`} onClick={() => { setGuestCreateTab("manual"); setGuestFormTab("guest"); }}>Ручной ввод</button>
+          {isAdministrator && <button type="button" role="tab" aria-selected={guestFormTab === "guest" && guestCreateTab === "organization"} className={`group-edit-tab guest-create-organization-tab${guestFormTab === "guest" && guestCreateTab === "organization" ? " active" : ""}`} onClick={() => { setGuestCreateTab("organization"); setGuestFormTab("guest"); void loadOrganizationTree(); }}>Из оргструктуры</button>}
+          <button type="button" role="tab" aria-selected={guestFormTab === "companions"} className={`group-edit-tab${guestFormTab === "companions" ? " active" : ""}`} onClick={() => setGuestFormTab("companions")}>Сопровождающие ({companionDrafts.length})</button>
+        </div>
+      )}
+      {guestFormTab === "guest" && <>
+      {isCreateModalOpen && !editingGuest && isAdministrator && guestCreateTab === "organization" && (
         <aside className="organization-picker guest-person-picker" aria-label="Оригинальная структура">
           <div className="organization-picker-header">
             <strong>Оригинальная структура</strong>
@@ -1816,9 +1931,10 @@ export const GuestsPage: React.FC = () => {
         {editingGuest && (
           <div className="guest-created-at">Создан: {formatDateTime(editingGuest.createdAt)}</div>
         )}
-        {isCreateModalOpen && !editingGuest && selectedOrganizationEmployeePosition && (
+        {isCreateModalOpen && !editingGuest && selectedOrganizationEmployeeId !== null && (
           <div className="alert alert-info guest-person-source-message">
-            Данные заполнены из оригинальной структуры. Должность: {selectedOrganizationEmployeePosition}. Email и телефон заполните вручную.
+            <span>Данные заполнены из оригинальной структуры.{selectedOrganizationEmployeePosition && <> Должность: {selectedOrganizationEmployeePosition}.</>} Email и телефон заполните вручную.</span>
+            <button type="button" className="secondary-button" disabled={saving} onClick={clearOrganizationPersonForGuest}>Отменить</button>
           </div>
         )}
         <label className="field"><span>Имя</span><input value={formData.name} onChange={(event) => setFormData({ ...formData, name: event.target.value })} disabled={saving} required /></label>
@@ -1854,55 +1970,6 @@ export const GuestsPage: React.FC = () => {
             {!canChangeGuestPlacement && <small>Размещение доступно для согласованного или приглашённого гостя.</small>}
           </div>
         )}
-        {isCreateModalOpen && !editingGuest && <div className="similar-employees similar-guests" aria-live="polite">
-          <div className="similar-employees-heading">
-            <strong>Похожие гости</strong>
-            {similarGuestsLoading && <span>Ищем...</span>}
-          </div>
-          {similarGuestsError ? (
-            <div className="similar-employees-message error-text">{similarGuestsError}</div>
-          ) : similarGuests.length > 0 ? (
-            <div className="similar-employees-list">
-              <div className="similar-employee-row similar-employee-header" aria-hidden="true">
-                <div className="similar-employee-data similar-guest-data">
-                  <span>Имя</span>
-                  <span>Email</span>
-                  <span>Телефон</span>
-                  <span>Мероприятие</span>
-                  <span>Группа</span>
-                  <span>Статус</span>
-                </div>
-                <span className="similar-employee-header-action">Действие</span>
-              </div>
-              {similarGuests.map((guest) => (
-                <div className="similar-employee-row" key={guest.id}>
-                  <div className="similar-employee-data similar-guest-data">
-                    <span>{guest.name}</span>
-                    <span>{guest.email || "—"}</span>
-                    <span>{guest.phone || "—"}</span>
-                    <span title={guest.eventName || undefined}>{guest.eventName || "—"}</span>
-                    <span>{guest.groupName || "—"}</span>
-                    <span>{statusLabel[guest.status] ?? guest.status}</span>
-                  </div>
-                  <button
-                    className="secondary-button similar-employee-use"
-                    type="button"
-                    onClick={() => useSimilarGuest(guest)}
-                    disabled={saving}
-                  >
-                    Использовать
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="similar-employees-message">
-              {similarGuestsLoading
-                ? "Поиск по имени, email и телефону..."
-                : "Введите не менее двух символов в имени, email или телефоне."}
-            </div>
-          )}
-        </div>}
       </div>
 
       <aside className="guest-tags-side-panel" aria-label="Метки гостя">
@@ -1977,10 +2044,66 @@ export const GuestsPage: React.FC = () => {
         </div>
         {editingGuest && !editingGuest.isDeleted && <div className="guest-qr-inline guest-qr-desktop"><h3>QR-код гостя</h3><GuestQrCode guest={editingGuest} small />{canDownloadGuestTicket(editingGuest) && <button type="button" className="secondary-button guest-ticket-download-button" onClick={() => void openTicketMenu(editingGuest)}>Скачать билет</button>}</div>}
       </aside>
+        {isCreateModalOpen && !editingGuest && <div className="similar-employees similar-guests" aria-live="polite">
+          <div className="similar-employees-heading">
+            <strong>Похожие гости</strong>
+            {similarGuestsLoading && <span>Ищем...</span>}
+          </div>
+          {similarGuestsError ? (
+            <div className="similar-employees-message error-text">{similarGuestsError}</div>
+          ) : similarGuests.length > 0 ? (
+            <div className="similar-employees-list">
+              <div className="similar-employee-row similar-employee-header" aria-hidden="true">
+                <div className="similar-employee-data similar-guest-data">
+                  <span>Имя</span>
+                  <span>Email</span>
+                  <span>Телефон</span>
+                  <span>Мероприятие</span>
+                  <span>Группа</span>
+                  <span>Статус</span>
+                </div>
+                <span className="similar-employee-header-action">Действие</span>
+              </div>
+              {similarGuests.map((guest) => (
+                <div className="similar-employee-row" key={guest.id}>
+                  <div className="similar-employee-data similar-guest-data">
+                    <span>{guest.name}</span>
+                    <span>{guest.email || "—"}</span>
+                    <span>{guest.phone || "—"}</span>
+                    <span title={guest.eventName || undefined}>{guest.eventName || "—"}</span>
+                    <span>{guest.groupName || "—"}</span>
+                    <span>{statusLabel[guest.status] ?? guest.status}</span>
+                  </div>
+                  <button
+                    className="secondary-button similar-employee-use"
+                    type="button"
+                    onClick={() => useSimilarGuest(guest)}
+                    disabled={saving}
+                  >
+                    Использовать
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="similar-employees-message">
+              {similarGuestsLoading
+                ? "Поиск по имени, email и телефону..."
+                : "Введите не менее двух символов в имени, email или телефоне."}
+            </div>
+          )}
+        </div>}
       </>}
 
-      {guestFormTab === "companions" && editingGuest && !editingGuest.parentGuestId && !editingGuest.isDeleted && <section className="guest-companions-editor">
-        <div className="guest-companions-toolbar"><label className="field"><span>Количество</span><input type="number" min={1} max={50} value={companionAddCount} onChange={(event) => setCompanionAddCount(Number(event.target.value))} /></label><button type="button" className="secondary-button" onClick={addCompanions}>Добавить</button></div>
+      {guestFormTab === "companions" && !editingGuest?.parentGuestId && !editingGuest?.isDeleted && <section className="guest-companions-editor">
+        <div className="alert alert-info guest-companions-limit" id="guest-companion-limit" role="status">
+          <span>У гостя может быть не более {maxGuestCompanions} сопровождающих. Добавлено {companionDrafts.length} из {maxGuestCompanions}. Можно добавить ещё {remainingCompanionCount}.</span>
+          {!canAddCompanions && <strong>Основной гость отклонён. Добавление сопровождающих доступно после возврата гостя в сохранённые.</strong>}
+        </div>
+        <div className="guest-companions-toolbar">
+          <button type="button" className="secondary-button" disabled={saving || !canAddCompanions || remainingCompanionCount === 0}
+            onClick={() => { setCompanionAddCount(1); setIsCompanionCountOpen(true); }}>Добавить</button>
+        </div>
         {companionDrafts.length === 0 ? <p className="muted">Сопровождающих пока нет. Добавьте одну или несколько строк, затем сохраните всю форму.</p> : <div className="guest-companions-list">{companionDrafts.map((companion, index) => <div className="guest-companion-draft" key={companion.id ?? "new-" + index}><label className="field"><span>ФИО *</span><input value={companion.name} required onChange={(event) => updateCompanionDraft(index, { name: event.target.value })} /></label><label className="field"><span>Группа *</span><select value={companion.groupId} required onChange={(event) => updateCompanionDraft(index, { groupId: event.target.value })}>{flatGroups.filter((group) => scopeIds.has(group.id)).map((group) => <option key={group.id} value={group.id}>{"- ".repeat(group.level)}{group.name}</option>)}</select></label><label className="field"><span>Категория *</span><select value={companion.categoryId} required onChange={(event) => updateCompanionDraft(index, { categoryId: event.target.value })}><option value="" disabled>Выберите категорию</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><button type="button" className="icon-button icon-button-danger guest-companion-remove" onClick={() => removeCompanionDraft(index)} title="Удалить сопровождающего" aria-label={`Удалить сопровождающего ${companion.name || index + 1}`}><DeleteIcon /></button></div>)}</div>}
       </section>}
 
@@ -1989,6 +2112,30 @@ export const GuestsPage: React.FC = () => {
 
     {qrGuest && <Modal className="guest-qr-modal" title={`QR-код: ${qrGuest.name}`} description="Сканирование откроет публичную карточку гостя." onClose={() => setQrGuest(null)}><GuestQrCode guest={qrGuest} /><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setQrGuest(null)}>Закрыть</button></div></Modal>}
     {ticketGuest && <Modal title={`Билет: ${ticketGuest.name}`} description="Выберите шаблон для печати билета." onClose={() => setTicketGuest(null)}><div className="ticket-print-menu">{ticketTemplates.map(template => <button type="button" key={template.id} className={`ticket-print-template${selectedTicketTemplateId === template.id ? " selected" : ""}${template.isDefault ? " default" : ""}`} onClick={() => setSelectedTicketTemplateId(template.id)}><span>{template.name}</span>{template.isDefault && <strong>✓ По умолчанию</strong>}</button>)}{!ticketTemplates.length && <p>Сначала создайте шаблон билета.</p>}</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setTicketGuest(null)}>Отмена</button><button type="button" className="primary-button" disabled={!selectedTicketTemplateId} onClick={() => { const template = ticketTemplates.find(item => item.id === selectedTicketTemplateId); if (template) { void downloadGuestTicket(ticketGuest, template); setTicketGuest(null); } }}>Скачать билет</button></div></Modal>}
+    {isCompanionCountOpen && <dialog ref={companionCountDialogRef} className="guest-companion-count-dialog"
+      aria-labelledby="guest-companion-count-title" aria-describedby="guest-companion-count-description"
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onCancel={(event) => { event.preventDefault(); setIsCompanionCountOpen(false); }}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) setIsCompanionCountOpen(false); }}>
+      <div className="modal-card guest-companion-count-card">
+        <header className="modal-header">
+          <h2 id="guest-companion-count-title">Добавить сопровождающих</h2>
+          <button className="modal-close-button" type="button" aria-label="Закрыть" onClick={() => setIsCompanionCountOpen(false)}>×</button>
+        </header>
+        <p className="muted" id="guest-companion-count-description">Можно добавить ещё {remainingCompanionCount}. Максимум {maxGuestCompanions} сопровождающих на гостя.</p>
+        <form className="form" onSubmit={(event) => { event.preventDefault(); addCompanions(); }}>
+          <label className="field">
+            <span>Количество сопровождающих</span>
+            <input type="number" min={1} max={remainingCompanionCount} step={1} required autoFocus
+              value={companionAddCount || ""} onChange={(event) => setCompanionAddCount(Number(event.target.value))} />
+          </label>
+          <div className="modal-actions">
+            <button type="button" className="secondary-button" onClick={() => setIsCompanionCountOpen(false)}>Отмена</button>
+            <button type="submit" className="primary-button" disabled={saving || !validCompanionAddCount}>Добавить</button>
+          </div>
+        </form>
+      </div>
+    </dialog>}
     {bulkActionToConfirm && <Modal
       title="Подтверждение массовой операции"
       description={`«${bulkActionToConfirm.label}»: будет обработано ${bulkActionToConfirm.eligibleCount} из ${bulkSummary?.selectedCount ?? selectedGuestCount} выбранных гостей.`}

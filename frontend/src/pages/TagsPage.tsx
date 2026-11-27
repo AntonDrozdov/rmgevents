@@ -29,7 +29,8 @@ export const TagsPage: React.FC = () => {
     [events, eventId, currentEvent]
   );
   const isArchived = selectedEvent?.isArchived ?? false;
-  const canManageTags = (currentUser?.permissions.includes("create_event") ?? false) && !isArchived;
+  const canCreateTags = Boolean(currentUser) && !isArchived;
+  const canManageTags = currentUser?.roleName.toLowerCase() === "administrator" && !isArchived;
   const isFormDirty = editingTag !== null && (
     formData.name.trim() !== editingTag.name
   );
@@ -53,6 +54,7 @@ export const TagsPage: React.FC = () => {
   useEffect(() => { void loadTags(); }, [eventId]);
 
   const openCreateModal = () => {
+    if (!canCreateTags) return;
     setError("");
     setEditingTag(null);
     setFormData(emptyForm);
@@ -60,6 +62,7 @@ export const TagsPage: React.FC = () => {
   };
 
   const openEditModal = (tag: TagDto) => {
+    if (!canManageTags) return;
     setError("");
     setEditingTag(tag);
     setFormData({ name: tag.name });
@@ -76,6 +79,7 @@ export const TagsPage: React.FC = () => {
 
   const submitTag = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (editingTag ? !canManageTags : !canCreateTags) return;
     if (editingTag && !isFormDirty) return;
 
     if (!formData.name.trim() || formData.name.length > 50) {
@@ -114,7 +118,7 @@ export const TagsPage: React.FC = () => {
   };
 
   const confirmDelete = async () => {
-    if (!deleteTag) return;
+    if (!deleteTag || !canManageTags) return;
 
     setSaving(true);
     setError("");
@@ -137,7 +141,7 @@ export const TagsPage: React.FC = () => {
         <span className="badge">Всего: {tags.length}</span>
       </div>
       <div className="section-actions">
-        {canManageTags && (
+        {canCreateTags && (
           <button className="primary-button create-action-button" type="button" onClick={openCreateModal}>
             Создать метку
           </button>
