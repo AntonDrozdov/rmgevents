@@ -14,7 +14,7 @@ type StoredChat = {
   onboardingSeen: boolean;
   pendingEventQuestion: string | null;
 };
-const sourceNames: Record<string, string> = { get_event_summary: "Сводка гостей", list_guests: "Список гостей", search_guests: "Поиск гостей", search_guests_across_events: "Поиск гостей по мероприятиям", get_guest_neighbors: "Соседние места", get_groups: "Группы и квоты", get_placements: "Размещение", get_event_catalogs: "Справочники и сотрудники", list_staff: "Список сотрудников", search_staff: "Поиск сотрудников", get_staff_summary: "Статистика сотрудников", search_staff_across_events: "Поиск сотрудников по мероприятиям" };
+const sourceNames: Record<string, string> = { get_invitation_workflow: "Гости и приглашения", get_event_summary: "Сводка гостей", list_guests: "Список гостей", search_guests: "Поиск гостей", search_guests_across_events: "Поиск гостей по мероприятиям", get_guest_neighbors: "Соседние места", get_groups: "Группы и квоты", get_placements: "Размещение", get_event_catalogs: "Справочники и сотрудники", list_staff: "Список сотрудников", search_staff: "Поиск сотрудников", get_staff_summary: "Статистика сотрудников", search_staff_across_events: "Поиск сотрудников по мероприятиям" };
 const price = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const modelCost = (model: AssistantModelOption) => model.inputPricePerThousandTokens !== null && model.outputPricePerThousandTokens !== null
   ? `вход ${price.format(model.inputPricePerThousandTokens)} ₽ / выход ${price.format(model.outputPricePerThousandTokens)} ₽ за 1 000 токенов`

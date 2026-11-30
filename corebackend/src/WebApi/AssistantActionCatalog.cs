@@ -509,7 +509,8 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
     {
         var guestId = Long(data, "guestId");
         return new(operation, $"{title} #{guestId}", null,
-            new("POST", $"/events/{eventId}/guests/{guestId}/{suffix}"), [new("Что будет сделано", "", title)]);
+            new("POST", $"/events/{eventId}/guests/{guestId}/{suffix}"), [new("Что будет сделано", "", operation == "invite_guest"
+                ? "Отправить письмо-приглашение этому гостю. Сопровождающие автоматически не включаются. Для приглашения семьи выберите нужных сопровождающих в разделе «Гости»." : title)]);
     }
 
     private static AssistantClientAction GuestApproval(string operation, long? eventId, JsonElement data, bool approve)

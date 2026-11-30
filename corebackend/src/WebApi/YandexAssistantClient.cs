@@ -14,10 +14,11 @@ public sealed class YandexAssistantException(int statusCode) : Exception("Yandex
 
 public sealed class YandexAssistantClient(IHttpClientFactory clients, IConfiguration configuration, IAssistantTools tools)
 {
+    private static readonly JsonSerializerOptions ToolJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private const int MaxRounds = 6;
     private const int MaxToolCalls = 12;
     private static readonly string[] ZeroArgumentReadTools =
-        ["get_event_summary", "list_guests", "get_groups", "get_placements", "get_event_catalogs", "list_staff", "get_staff_summary"];
+        ["get_event_summary", "list_guests", "get_groups", "get_placements", "get_event_catalogs", "list_staff", "get_staff_summary", "get_invitation_workflow"];
     private static readonly string[] ArgumentReadTools = ["search_guests", "get_guest_neighbors", "search_guests_across_events", "search_staff", "search_staff_across_events"];
 
     public async Task<AssistantAnswer> CompleteAsync(IEnumerable<object> initialMessages, long loginId, long? eventId,
@@ -112,7 +113,7 @@ public sealed class YandexAssistantClient(IHttpClientFactory clients, IConfigura
                     var result = await tools.ExecuteAsync(fallbackTool, fallbackArguments, loginId, eventId, deadline.Token);
                     var resultElement = JsonSerializer.SerializeToElement(result);
                     if (!resultElement.TryGetProperty("error", out _)) sources.Add(fallbackTool);
-                    messages.Add(JsonSerializer.SerializeToNode(new { role = "tool", tool_call_id = callId, content = JsonSerializer.Serialize(result) }));
+                    messages.Add(JsonSerializer.SerializeToNode(new { role = "tool", tool_call_id = callId, content = JsonSerializer.Serialize(result, ToolJson) }));
                     continue;
                 }
                 // Internal function names are implementation details and must never be instructions to the user.
@@ -148,7 +149,7 @@ public sealed class YandexAssistantClient(IHttpClientFactory clients, IConfigura
                     if (!resultElement.TryGetProperty("error", out _)) sources.Add(name);
                 }
                 catch (JsonException) { result = new { error = "invalid_arguments" }; }
-                messages.Add(JsonSerializer.SerializeToNode(new { role = "tool", tool_call_id = call.GetProperty("id").GetString(), content = JsonSerializer.Serialize(result) }));
+                messages.Add(JsonSerializer.SerializeToNode(new { role = "tool", tool_call_id = call.GetProperty("id").GetString(), content = JsonSerializer.Serialize(result, ToolJson) }));
             }
         }
         throw new JsonException("No final answer");

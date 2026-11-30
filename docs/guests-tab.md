@@ -1,5 +1,13 @@
 # Вкладка «Гости»: пользовательская логика и архитектура
 
+## Письма-приглашения и регистрация
+
+Актуальная схема описана в [документации приглашений](invitations.md). «Пригласить» отправляет письмо по SMTP после проверки email и согласования. Перед отправкой выделите нужных сопровождающих и проверьте модальное окно состава отправки.
+
+Добавлены статусы `invitation_accepted` — «Принял приглашение» и `invitation_declined` — «Отказался от приглашения». Ответ гостя независим от действующего согласования менеджера: собственный отказ освобождает место, но позволяет скачать PDF до отзыва согласования. Гости, принявшие приглашение, доступны для рассадки.
+
+Сопровождающие с email получают собственные письма; приглашения выбранных сопровождающих без email отправляются основному гостю после его регистрации. Общее ФИО и актуальность согласия проверяются на странице `/approve/<personalcode>` и на backend. Ошибка отправки PDF не отменяет регистрацию.
+
 Документ описывает текущее поведение вкладки гостей в рамках выбранного мероприятия. Он предназначен одновременно для пользователя системы и разработчика, которому нужно воспроизвести функциональность на другом frontend/backend или продолжить её развитие.
 
 ## QR-код и публичная карточка
@@ -378,58 +386,24 @@ stateDiagram-v2
 
 ## 3. Схема данных
 
-### `corebackend.guests`
+Полное актуальное описание — [Хранение гостей и участий](guest-storage.md).
 
-Основные поля:
+| Таблица | Данные |
+|---|---|
+| `corebackend.guests` | Общие ФИО, email, телефон, согласие и версия документа |
+| `corebackend.event_guests` | `guest_id`, `event_id`, независимый статус и согласование, группа, место, сопровождающие, QR и персональный код |
+| `corebackend.event_guest_categories` | Категория участия: PK `event_guest_id`, FK `category_id` |
+| `corebackend.event_guest_tags` | Метки участия: PK `(event_guest_id, tag_id)` |
+| `corebackend.event_guest_decisions` | Действие и переход `from_status` → `to_status`, инициатор и время |
+| `corebackend.event_guest_tickets` | Версии PDF, снимок оформления и `is_current` |
+| `corebackend.event_guest_mail_attempts` | Отдельная запись каждой попытки SMTP и результата |
+| `corebackend.event_guest_mail_attachments` | Конкретные PDF-версии в каждой попытке |
 
-- `id`;
-- `event_id`;
-- `group_id`;
-- `created_by_user_id`;
-- `name`;
-- `email`;
-- `phone`;
-- `status` длиной до 30 символов, default `saved`;
-- `meta` JSONB;
-- `created_at`;
-- `approved_at`.
+`event_guests.id` — прежний ID гостя в API, `guest_id` — ссылка на человека. Уникальность `(event_id, guest_id)` учитывает и удалённые участия. ФИО и согласие у участия не дублируются.
 
-`ApprovedAt` устанавливается при административном согласовании и очищается при восстановлении в `saved`. Обычное согласование, приглашение и отклонение его не меняют.
+`created_by_user_id` остаётся FK на профиль `users.id`. `ApprovedAt` и ManagerApproved относятся к участию. История статусов фиксируется вместе с изменением статуса, SMTP-история — независимо от отката доставки.
 
-`created_by_user_id` — это FK на `users.id` профиля сотрудника внутри того же мероприятия. Значение не равно глобальному `logins.id`, даже если в bootstrap-данных эти ID могут случайно совпадать.
-
-### `corebackend.guest_categories`
-
-- `guest_id`;
-- `category_id`;
-- PK по `guest_id`;
-- FK на `guests.id` с каскадным удалением;
-- FK на `categories.id` с каскадным удалением;
-- индекс по `category_id`.
-
-PK по `guest_id` обеспечивает правило: у одного гостя может быть не больше одной категории.
-
-### `corebackend.guest_tags`
-
-- `guest_id`;
-- `tag_id`;
-- составной PK `(guest_id, tag_id)`;
-- FK на `guests.id` с каскадным удалением;
-- FK на `tags.id` с каскадным удалением;
-- индекс по `tag_id`.
-
-Составной PK не позволяет привязать одну и ту же метку к одному гостю дважды.
-
-### `corebackend.guest_decisions`
-
-- `id`;
-- `guest_id`;
-- nullable `actor_user_id`;
-- `actor_name`;
-- `action`;
-- `created_at`;
-- индекс `(guest_id, created_at)`;
-- индекс по `actor_user_id`.
+Согласие общее: документ загружается на дашборде через «Общие настройки». Актуальное согласие переиспользуется между мероприятиями; новый документ требует повторной галочки при следующей регистрации.
 
 ## 4. Backend: файлы и ответственность
 
@@ -447,9 +421,9 @@ PK по `guest_id` обеспечивает правило: у одного го
 | `Infrastructure/Services/GuestService.cs` | Бизнес-правила, статусы, permissions, квоты, история, категории, метки, нормализация поиска и пагинации |
 | `Infrastructure/Services/PermissionService.cs` | Своя группа/потомки и получение профиля по LoginId/EventId |
 | `Infrastructure/Repositories/GuestRepository.cs` | Загрузка Group, Category, Tags и Decisions, query filter soft delete, CRUD, массовый выбор, поиск, фильтры и постраничные запросы |
-| `Infrastructure/Data/Configurations/GuestConfiguration.cs` | Таблица guests, длины, FK и default статуса |
-| `Infrastructure/Data/Configurations/GuestCategoryConfiguration.cs` | Таблица связи `guest_categories` |
-| `Infrastructure/Data/Configurations/GuestTagConfiguration.cs` | Таблица связи `guest_tags` |
+| `Infrastructure/Data/Configurations/GuestConfiguration.cs` | Таблица event_guests, FK на человека, default статуса |
+| `Infrastructure/Data/Configurations/GuestCategoryConfiguration.cs` | Таблица связи `event_guest_categories` |
+| `Infrastructure/Data/Configurations/GuestTagConfiguration.cs` | Таблица связи `event_guest_tags` |
 | `Infrastructure/Data/Configurations/GuestDecisionConfiguration.cs` | Таблица истории, индексы и FK |
 | `Api/Controllers/GuestsController.cs` | HTTP endpoints, policies, получение LoginId из claims, маппинг DTO |
 | `Api/Contracts/GuestContracts.cs` | DTO, paged response и request-контракты |
@@ -536,9 +510,10 @@ categoryId, tagIds[]
 ```text
 проверить create_guest
 проверить свою/дочернюю группу
-потребовать status == approved
-добавить invited
-status = invited
+проверить действующее согласование и корректный email
+сформировать персональный код и зафиксировать шаблоны
+отправить письмо через SMTP
+только после успеха добавить invited и установить status = invited
 ```
 
 ### Отклонение
@@ -859,3 +834,5 @@ Invoke-RestMethod http://localhost:5000/health
 ```json
 {"status":"ok"}
 ```
+
+Миграция `20261129134922_SeparateGuestPeople` разделяет прежнюю guests на общую карточку и участие, сохраняет ID и QR, переносит существующие связи и PDF. Исторические названия таблиц в описании старых миграций выше относятся к схеме до этого изменения. Новые люди явно выбираются из доступного справочника или создаются вручную; автоматического объединения совпадений нет.

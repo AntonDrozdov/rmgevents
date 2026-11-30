@@ -61,13 +61,14 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
                     item.ActorUserId,
                     item.Action,
                     item.ActorName,
-                    item.CreatedAt))
+                    item.CreatedAt, item.FromStatus, item.ToStatus, item.InitiatorKind))
                 .ToList(), guest.PlacementId, guest.PlacementSeatNumber,
             guest.IsDeleted,
             guest.DeletedAt,
             guest.DeletedByUserId,
             FormatUserName(guest.DeletedByUser),
-            guest.ParentGuest?.Status);
+            guest.ParentGuest?.Status,
+            guest.ManagerApproved || guest.Status is "approved" or "invited", guest.PersonId);
 
     private static Application.Repositories.GuestSelection MapSelection(GuestBulkSelectionRequest request) => new(
         request.SelectAllMatching,
@@ -84,7 +85,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         request.IncludeCompanions);
 
     [HttpGet]
-    public async Task<ActionResult<PagedResultDto<GuestDto>>> GetGuests(
+    public async Task<ActionResult<GuestPageDto>> GetGuests(
         long eventId,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
@@ -98,16 +99,18 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         [FromQuery] bool hasCompanions = false,
         [FromQuery] bool includeDeleted = false,
         [FromQuery] string? sortBy = null,
-        [FromQuery] string? sortDirection = null)
+        [FromQuery] string? sortDirection = null,
+        [FromQuery] bool includeCompanions = false)
     {
-        var guests = await guestService.GetGuestsPageByEventAsync(eventId, page, pageSize, search, statuses, eligibleForSeating, categoryIds, tagIds, groupIds, createdByUserIds, hasCompanions, includeDeleted, sortBy, sortDirection);
+        var guests = await guestService.GetGuestsPageByEventAsync(eventId, page, pageSize, search, statuses, eligibleForSeating, categoryIds, tagIds, groupIds, createdByUserIds, hasCompanions, includeDeleted, sortBy, sortDirection, includeCompanions);
         var result = guests.Items.Select(MapGuest).ToList();
 
-        return Ok(new PagedResultDto<GuestDto>(
+        return Ok(new GuestPageDto(
             result,
             guests.TotalCount,
             guests.Page,
-            guests.PageSize));
+            guests.PageSize,
+            guests.Companions?.Select(MapGuest).ToList()));
     }
 
     [Authorize(Policy = "CanCreateGuest")]
@@ -142,7 +145,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             var parent = await guestService.GetGuestAsync(guestId);
             if (parent == null || parent.EventId != eventId) return NotFound();
             var saved = await guestService.SaveCompanionsAsync(guestId, loginId,
-                (request.Companions ?? []).Select(item => (item.Id, item.Name, item.GroupId, item.CategoryId)).ToList());
+                (request.Companions ?? []).Select(item => (item.Id, item.Name, item.GroupId, item.CategoryId)).ToList(),
+                (request.Companions ?? []).Select(item => item.Email).ToList(), (request.Companions ?? []).Select(item => item.GuestId).ToList());
             return Ok(saved.Select(MapGuest).ToList());
         }
         catch (UnauthorizedAccessException ex) { return Forbid(ex.Message); }
@@ -184,7 +188,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             var created = await guestService.CreateGuestWithCompanionsAsync(
                 eventId, loginId, request.Name, request.Email, request.Phone, request.GroupId, request.CategoryId,
                 request.TagIds ?? [], companions.Select(item => (item.Name, item.GroupId, item.CategoryId)).ToList(),
-                request.PlacementId, request.PlacementSeatNumber);
+                request.PlacementId, request.PlacementSeatNumber, companions.Select(item => item.Email).ToList(), request.GuestId, companions.Select(item => item.GuestId).ToList());
             var response = new CreateGuestWithCompanionsResponse(
                 $"Создан гость «{created.Guest.Name}» и сопровождающих: {created.Companions.Count}.",
                 MapGuest(created.Guest), created.Companions.Select(MapGuest).ToList());
@@ -212,7 +216,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
                 request.Phone,
                 request.GroupId,
                 request.CategoryId,
-                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber);
+                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber, personId: request.GuestId);
             
             return Created(
                 $"/guests/{guest.Id}",
@@ -294,13 +298,15 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
 
         try
         {
+            var existingGuest = await guestService.GetGuestAsync(guestId);
+            if (existingGuest == null || existingGuest.EventId != eventId) return NotFound();
             await guestService.InviteGuestAsync(guestId, loginId);
             var guest = await guestService.GetGuestAsync(guestId);
             return guest == null ? NotFound() : Ok(MapGuest(guest));
         }
         catch (UnauthorizedAccessException ex)
         {
-            return Forbid(ex.Message);
+            return StatusCode(403, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {

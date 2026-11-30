@@ -12,7 +12,7 @@ public sealed record PlacementGuest(long Id, string Name, string? CategoryName, 
 
 public sealed class PlacementService(ApplicationDbContext db, IPermissionService permissions, IEventStateGuard guard)
 {
-    private static readonly string[] SeatingEligibleStatuses = ["approved", "invited"];
+    private static readonly string[] SeatingEligibleStatuses = ["approved", "invited", "invitation_accepted"];
 
     public async Task<T> Transaction<T>(long eventId, Func<Task<T>> action, bool validateSeatNames = false)
     {

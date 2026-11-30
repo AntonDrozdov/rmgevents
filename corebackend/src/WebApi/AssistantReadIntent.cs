@@ -23,6 +23,20 @@ public static class AssistantReadIntent
         var current = messages.LastOrDefault(x => x.Role == "user")?.Content.Trim() ?? "";
         var normalized = current.ToLowerInvariant();
         if (normalized.Length == 0) return null;
+        var storageSubject = ContainsAny(normalized, "event_guests", "guest_tickets", "guest_decisions", "event_guest_mail", "общая карточка", "общей карточк", "общий справоч", "общего справоч", "история отправок", "история статусов", "хранится соглас", "хранение гост")
+            || System.Text.RegularExpressions.Regex.IsMatch(normalized, @"\bguests\b")
+            || (normalized.Contains("таблиц") && ContainsAny(normalized, "гост", "человек", "участ", "отправ", "статус", "соглас"));
+        if (storageSubject
+            && System.Text.RegularExpressions.Regex.IsMatch(normalized, @"\bкак\b|\bгде\b|\bпочему\b|что такое|чем отлич|объясни|расскажи|хран|архитектур|схема"))
+            return Tool("get_invitation_workflow");
+        var invitationSubject = ContainsAny(normalized, "приглаш", "приглас", "письм", "smtp", "смтп", "персданн", "персональных данн", "согласи", "/approve", "билет");
+        var workflowFollowUp = System.Text.RegularExpressions.Regex.IsMatch(normalized,
+            @"^(а\s+)?(как это работает|расскажи подробнее|объясни подробнее|в каком порядке.*статус|какой порядок.*статус|когда меня.*статус)");
+        var previousInvitationSubject = workflowFollowUp && messages.Where(x => x.Role == "user").SkipLast(1).TakeLast(2)
+            .Any(x => ContainsAny(x.Content.ToLowerInvariant(), "приглаш", "приглас", "письм", "smtp", "/approve", "билет"));
+        if ((invitationSubject || previousInvitationSubject)
+            && System.Text.RegularExpressions.Regex.IsMatch(normalized, @"\bкак\b|\bпочему\b|\bзачем\b|\bкогда\b|что происходит|что будет|что такое|что делает|объясни|расскажи|логик|инструкц|настро|срок действия|что нужно|поряд|последовательн|этап|смен.*статус|статус.*меня|какой статус|какие статусы"))
+            return Tool("get_invitation_workflow");
 
         if (ContainsAny(normalized, "в каких мероприят", "на каких мероприят", "по всем мероприят", "во всех мероприят", "в каких событиях", "на каких событиях"))
         {

@@ -73,7 +73,7 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
             .ToListAsync();
     }
 
-    public async Task<(List<Application.Entities.Guest> Items, int TotalCount, int Page)> GetPageByEventIdAsync(
+    public async Task<(List<Application.Entities.Guest> Items, int TotalCount, int Page, List<Application.Entities.Guest>? Companions)> GetPageByEventIdAsync(
         long eventId,
         string? search,
         IReadOnlyCollection<string> statuses,
@@ -87,7 +87,8 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
         string? sortBy,
         bool sortDescending,
         int page,
-        int pageSize)
+        int pageSize,
+        bool includeCompanions = false)
     {
         IQueryable<Application.Entities.Guest> query = db.Guests.AsNoTracking();
         if (includeDeleted)
@@ -101,7 +102,7 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
 
         if (eligibleForSeating)
         {
-            query = query.Where(guest => guest.Status == "approved" || guest.Status == "invited");
+            query = query.Where(guest => guest.Status == "approved" || guest.Status == "invited" || guest.Status == "invitation_accepted");
         }
 
         if (categoryIds.Count > 0)
@@ -161,15 +162,19 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
                     : guest.Status == "admin_review" ? 2
                     : guest.Status == "approved" ? 3
                     : guest.Status == "invited" ? 4
-                    : guest.Status == "rejected" ? 5 : 6)
-                    .ThenByDescending(guest => guest.CreatedAt)
+                    : guest.Status == "invitation_accepted" ? 5
+                    : guest.Status == "invitation_declined" ? 6
+                    : guest.Status == "rejected" ? 7 : 8)
+                    .ThenByDescending(guest => guest.CreatedAt).ThenByDescending(guest => guest.Id)
                 : query.OrderBy(guest => guest.Status == "saved" ? 0
                     : guest.Status == "on_review" ? 1
                     : guest.Status == "admin_review" ? 2
                     : guest.Status == "approved" ? 3
                     : guest.Status == "invited" ? 4
-                    : guest.Status == "rejected" ? 5 : 6)
-                    .ThenBy(guest => guest.CreatedAt);
+                    : guest.Status == "invitation_accepted" ? 5
+                    : guest.Status == "invitation_declined" ? 6
+                    : guest.Status == "rejected" ? 7 : 8)
+                    .ThenBy(guest => guest.CreatedAt).ThenBy(guest => guest.Id);
         }
         else if (sortBy == "category")
         {
@@ -238,11 +243,11 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
                         hasPhoneDigits && guest.Phone != null && EF.Functions.Like(
                             ApplicationDbContext.RegexpReplace(guest.Phone, "[^0-9]", "", "g"),
                             $"%{searchDigits}%") ? 5 : 0))
-                .ThenByDescending(guest => guest.CreatedAt);
+                .ThenByDescending(guest => guest.CreatedAt).ThenByDescending(guest => guest.Id);
         }
         else if (sortBy == null)
         {
-            query = query.OrderByDescending(guest => guest.CreatedAt);
+            query = query.OrderByDescending(guest => guest.CreatedAt).ThenByDescending(guest => guest.Id);
         }
 
         var items = await query
@@ -262,29 +267,27 @@ public sealed class GuestRepository(ApplicationDbContext db) : IGuestRepository
             .AsSplitQuery()
             .ToListAsync();
 
-        var parentIds = items.Where(item => item.ParentGuestId.HasValue)
-            .Select(item => item.ParentGuestId!.Value)
-            .Where(parentId => items.All(item => item.Id != parentId))
-            .Distinct()
-            .ToArray();
-        if (parentIds.Length > 0)
+        List<Application.Entities.Guest>? companions = null;
+        if (includeCompanions)
         {
-            var parents = await db.Guests.IgnoreQueryFilters().AsNoTracking()
-                .Where(guest => guest.EventId == eventId && parentIds.Contains(guest.Id))
+            var visibleParentIds = items.Where(guest => !guest.IsDeleted && !guest.ParentGuestId.HasValue && guest.Companions.Any(child => !child.IsDeleted))
+                .Select(guest => guest.Id).ToArray();
+            var listedIds = items.Select(guest => guest.Id).ToArray();
+            companions = visibleParentIds.Length == 0 ? [] : await db.Guests.AsNoTracking()
+                .Where(guest => guest.EventId == eventId && guest.ParentGuestId.HasValue
+                    && visibleParentIds.Contains(guest.ParentGuestId.Value) && !listedIds.Contains(guest.Id))
+                .OrderBy(guest => guest.CreatedAt).ThenBy(guest => guest.Id)
                 .Include(guest => guest.Group)
                 .Include(guest => guest.ParentGuest)
-                .Include(guest => guest.Companions)
                 .Include(guest => guest.CreatedByUser).ThenInclude(user => user!.Role)
-                .Include(guest => guest.DeletedByUser)
                 .Include(guest => guest.GuestCategory).ThenInclude(category => category!.Category)
                 .Include(guest => guest.GuestTags).ThenInclude(tag => tag.Tag)
                 .Include(guest => guest.Decisions)
                 .AsSplitQuery()
                 .ToListAsync();
-            items.AddRange(parents);
         }
 
-        return (items, totalCount, page);
+        return (items, totalCount, page, companions);
     }
 
     public async Task<List<Application.Entities.Guest>> GetForBulkAsync(long eventId, GuestSelection selection)

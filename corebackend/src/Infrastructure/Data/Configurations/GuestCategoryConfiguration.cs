@@ -8,12 +8,12 @@ public sealed class GuestCategoryConfiguration : IEntityTypeConfiguration<GuestC
 {
     public void Configure(EntityTypeBuilder<GuestCategory> builder)
     {
-        builder.ToTable("guest_categories");
+        builder.ToTable("event_guest_categories");
 
         builder.HasKey(x => x.GuestId);
 
         builder.Property(x => x.GuestId)
-            .HasColumnName("guest_id");
+            .HasColumnName("event_guest_id");
 
         builder.Property(x => x.CategoryId)
             .HasColumnName("category_id");

@@ -18,7 +18,7 @@ namespace Infrastructure.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("corebackend")
-                .HasAnnotation("ProductVersion", "8.0.11")
+                .HasAnnotation("ProductVersion", "10.0.14")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -59,6 +59,41 @@ namespace Infrastructure.Migrations
                         .HasDatabaseName("IX_categories_event_id_name");
 
                     b.ToTable("categories", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.ConsentDocument", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("data");
+
+                    b.Property<long?>("EventId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("event_id");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("file_name");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId");
+
+                    b.ToTable("consent_documents", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.Event", b =>
@@ -337,10 +372,9 @@ namespace Infrastructure.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("deleted_by_user_id");
 
-                    b.Property<string>("Email")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)")
-                        .HasColumnName("email");
+                    b.Property<long?>("DeliveryOwnerGuestId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("delivery_owner_event_guest_id");
 
                     b.Property<long>("EventId")
                         .HasColumnType("bigint")
@@ -350,34 +384,57 @@ namespace Infrastructure.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("group_id");
 
+                    b.Property<string>("InvitationEmail")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("invitation_email");
+
+                    b.Property<string>("InvitationPageSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("invitation_page_snapshot");
+
+                    b.Property<DateTimeOffset?>("InvitationResponseAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("invitation_response_at");
+
+                    b.Property<DateTimeOffset?>("InvitationSentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("invitation_sent_at");
+
+                    b.Property<string>("InvitationTicketSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("invitation_ticket_snapshot");
+
+                    b.Property<string>("InvitationTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("invitation_token_hash");
+
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("ManagerApproved")
+                        .HasColumnType("boolean")
+                        .HasColumnName("manager_approved");
+
                     b.Property<string>("Meta")
                         .HasColumnType("jsonb")
                         .HasColumnName("meta");
 
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)")
-                        .HasColumnName("name");
+                    b.Property<long?>("ParentGuestId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("parent_event_guest_id");
 
-                    b.Property<string>("Phone")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
-                        .HasColumnName("phone");
+                    b.Property<long>("PersonId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("guest_id");
 
                     b.Property<long?>("PlacementId")
                         .HasColumnType("bigint")
                         .HasColumnName("placement_id");
-
-                    b.Property<long?>("ParentGuestId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("parent_guest_id");
 
                     b.Property<int?>("PlacementSeatNumber")
                         .HasColumnType("integer")
@@ -395,13 +452,28 @@ namespace Infrastructure.Migrations
                         .HasDefaultValue("saved")
                         .HasColumnName("status");
 
+                    b.Property<DateTimeOffset?>("TicketSentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ticket_sent_at");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedByUserId");
 
                     b.HasIndex("DeletedByUserId");
 
+                    b.HasIndex("DeliveryOwnerGuestId");
+
                     b.HasIndex("GroupId");
+
+                    b.HasIndex("InvitationTokenHash")
+                        .IsUnique()
+                        .HasFilter("invitation_token_hash IS NOT NULL");
+
+                    b.HasIndex("ParentGuestId")
+                        .HasDatabaseName("IX_guests_parent_guest_id");
+
+                    b.HasIndex("PersonId");
 
                     b.HasIndex("PublicId")
                         .IsUnique();
@@ -412,24 +484,24 @@ namespace Infrastructure.Migrations
                     b.HasIndex("EventId", "IsDeleted")
                         .HasDatabaseName("IX_guests_event_id_is_deleted");
 
+                    b.HasIndex("EventId", "PersonId")
+                        .IsUnique();
+
                     b.HasIndex("PlacementId", "PlacementSeatNumber")
                         .IsUnique()
                         .HasFilter("placement_id IS NOT NULL AND placement_seat_number IS NOT NULL");
 
-                    b.HasIndex("ParentGuestId")
-                        .HasDatabaseName("IX_guests_parent_guest_id");
-
                     b.HasIndex("EventId", "Status", "CreatedAt")
                         .HasDatabaseName("IX_guests_event_id_status_created_at");
 
-                    b.ToTable("guests", "corebackend");
+                    b.ToTable("event_guests", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.GuestCategory", b =>
                 {
                     b.Property<long>("GuestId")
                         .HasColumnType("bigint")
-                        .HasColumnName("guest_id");
+                        .HasColumnName("event_guest_id");
 
                     b.Property<long>("CategoryId")
                         .HasColumnType("bigint")
@@ -440,7 +512,7 @@ namespace Infrastructure.Migrations
                     b.HasIndex("CategoryId")
                         .HasDatabaseName("IX_guest_categories_category_id");
 
-                    b.ToTable("guest_categories", "corebackend");
+                    b.ToTable("event_guest_categories", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.GuestDecision", b =>
@@ -472,9 +544,30 @@ namespace Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("from_status");
+
                     b.Property<long>("GuestId")
                         .HasColumnType("bigint")
-                        .HasColumnName("guest_id");
+                        .HasColumnName("event_guest_id");
+
+                    b.Property<string>("InitiatorKind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("initiator_kind");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("ToStatus")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("to_status");
 
                     b.HasKey("Id");
 
@@ -482,14 +575,152 @@ namespace Infrastructure.Migrations
 
                     b.HasIndex("GuestId", "CreatedAt");
 
-                    b.ToTable("guest_decisions", "corebackend");
+                    b.ToTable("event_guest_decisions", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestMailAttachment", b =>
+                {
+                    b.Property<long>("MailAttemptId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("mail_attempt_id");
+
+                    b.Property<long>("TicketId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("ticket_id");
+
+                    b.HasKey("MailAttemptId", "TicketId");
+
+                    b.HasIndex("TicketId");
+
+                    b.ToTable("event_guest_mail_attachments", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestMailAttempt", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("error_code");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("error_message");
+
+                    b.Property<long>("GuestId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("event_guest_id");
+
+                    b.Property<long?>("InitiatedByUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("initiated_by_user_id");
+
+                    b.Property<string>("MailType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("mail_type");
+
+                    b.Property<string>("RecipientEmail")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("recipient_email");
+
+                    b.Property<long?>("RetryOfId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("retry_of_id");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InitiatedByUserId");
+
+                    b.HasIndex("RetryOfId");
+
+                    b.HasIndex("GuestId", "StartedAt");
+
+                    b.ToTable("event_guest_mail_attempts", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestPerson", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset?>("ConsentAcceptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consent_accepted_at");
+
+                    b.Property<long?>("ConsentDocumentId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("consent_document_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("email");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Phone")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("phone");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConsentDocumentId");
+
+                    b.HasIndex("Email");
+
+                    b.HasIndex("Name");
+
+                    b.ToTable("guests", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.GuestTag", b =>
                 {
                     b.Property<long>("GuestId")
                         .HasColumnType("bigint")
-                        .HasColumnName("guest_id");
+                        .HasColumnName("event_guest_id");
 
                     b.Property<long>("TagId")
                         .HasColumnType("bigint")
@@ -500,7 +731,47 @@ namespace Infrastructure.Migrations
                     b.HasIndex("TagId")
                         .HasDatabaseName("IX_guest_tags_tag_id");
 
-                    b.ToTable("guest_tags", "corebackend");
+                    b.ToTable("event_guest_tags", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestTicket", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("data");
+
+                    b.Property<long>("GuestId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("event_guest_id");
+
+                    b.Property<bool>("IsCurrent")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_current");
+
+                    b.Property<string>("TemplateSnapshot")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("template_snapshot");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GuestId")
+                        .IsUnique()
+                        .HasFilter("is_current");
+
+                    b.ToTable("event_guest_tickets", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.ImageEntity", b =>
@@ -537,6 +808,66 @@ namespace Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("images", "corebackend");
+                });
+
+            modelBuilder.Entity("Application.Entities.InvitationTemplate", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("BackgroundImageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("background_image_id");
+
+                    b.Property<long>("EventId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("event_id");
+
+                    b.Property<int>("FontSize")
+                        .HasColumnType("integer")
+                        .HasColumnName("font_size");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_default");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("text");
+
+                    b.Property<string>("TextColor")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)")
+                        .HasColumnName("text_color");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BackgroundImageId");
+
+                    b.HasIndex("EventId", "Kind")
+                        .IsUnique()
+                        .HasFilter("is_default");
+
+                    b.ToTable("invitation_templates", "corebackend");
                 });
 
             modelBuilder.Entity("Application.Entities.Login", b =>
@@ -1133,6 +1464,14 @@ namespace Infrastructure.Migrations
                     b.Navigation("Event");
                 });
 
+            modelBuilder.Entity("Application.Entities.ConsentDocument", b =>
+                {
+                    b.HasOne("Application.Entities.Event", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Application.Entities.Event", b =>
                 {
                     b.HasOne("Application.Entities.ImageEntity", "LogoImage")
@@ -1229,6 +1568,11 @@ namespace Infrastructure.Migrations
                         .HasForeignKey("DeletedByUserId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Application.Entities.Guest", null)
+                        .WithMany()
+                        .HasForeignKey("DeliveryOwnerGuestId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Application.Entities.Event", "Event")
                         .WithMany("Guests")
                         .HasForeignKey("EventId")
@@ -1241,15 +1585,21 @@ namespace Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("Application.Entities.Placement", null)
-                        .WithMany()
-                        .HasForeignKey("PlacementId")
-                        .OnDelete(DeleteBehavior.SetNull);
-
                     b.HasOne("Application.Entities.Guest", "ParentGuest")
                         .WithMany("Companions")
                         .HasForeignKey("ParentGuestId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Application.Entities.GuestPerson", "Person")
+                        .WithMany("Participations")
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Application.Entities.Placement", null)
+                        .WithMany()
+                        .HasForeignKey("PlacementId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("CreatedByUser");
 
@@ -1260,6 +1610,8 @@ namespace Infrastructure.Migrations
                     b.Navigation("Group");
 
                     b.Navigation("ParentGuest");
+
+                    b.Navigation("Person");
                 });
 
             modelBuilder.Entity("Application.Entities.GuestCategory", b =>
@@ -1299,6 +1651,52 @@ namespace Infrastructure.Migrations
                     b.Navigation("Guest");
                 });
 
+            modelBuilder.Entity("Application.Entities.GuestMailAttachment", b =>
+                {
+                    b.HasOne("Application.Entities.GuestMailAttempt", "MailAttempt")
+                        .WithMany("Attachments")
+                        .HasForeignKey("MailAttemptId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Application.Entities.GuestTicket", "Ticket")
+                        .WithMany()
+                        .HasForeignKey("TicketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("MailAttempt");
+
+                    b.Navigation("Ticket");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestMailAttempt", b =>
+                {
+                    b.HasOne("Application.Entities.Guest", null)
+                        .WithMany()
+                        .HasForeignKey("GuestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Application.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("InitiatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Application.Entities.GuestMailAttempt", null)
+                        .WithMany()
+                        .HasForeignKey("RetryOfId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestPerson", b =>
+                {
+                    b.HasOne("Application.Entities.ConsentDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ConsentDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Application.Entities.GuestTag", b =>
                 {
                     b.HasOne("Application.Entities.Guest", "Guest")
@@ -1316,6 +1714,29 @@ namespace Infrastructure.Migrations
                     b.Navigation("Guest");
 
                     b.Navigation("Tag");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestTicket", b =>
+                {
+                    b.HasOne("Application.Entities.Guest", null)
+                        .WithMany()
+                        .HasForeignKey("GuestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Application.Entities.InvitationTemplate", b =>
+                {
+                    b.HasOne("Application.Entities.ImageEntity", null)
+                        .WithMany()
+                        .HasForeignKey("BackgroundImageId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Application.Entities.Event", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Application.Entities.OrganizationDepartment", b =>
@@ -1512,11 +1933,23 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("Application.Entities.Guest", b =>
                 {
+                    b.Navigation("Companions");
+
                     b.Navigation("Decisions");
 
                     b.Navigation("GuestCategory");
 
                     b.Navigation("GuestTags");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestMailAttempt", b =>
+                {
+                    b.Navigation("Attachments");
+                });
+
+            modelBuilder.Entity("Application.Entities.GuestPerson", b =>
+                {
+                    b.Navigation("Participations");
                 });
 
             modelBuilder.Entity("Application.Entities.ImageEntity", b =>

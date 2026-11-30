@@ -1,4 +1,6 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useId, useRef } from "react";
+
+const modalStack: string[] = [];
 
 interface ModalProps {
   title: string;
@@ -10,10 +12,14 @@ interface ModalProps {
 }
 
 export const Modal: React.FC<ModalProps> = ({ title, description, headerActions, children, onClose, className = "" }) => {
+  const titleId = useId();
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
+    modalStack.push(titleId);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
+      if (event.key === "Escape" && modalStack[modalStack.length - 1] === titleId) {
+        closeRef.current();
       }
     };
 
@@ -21,10 +27,12 @@ export const Modal: React.FC<ModalProps> = ({ title, description, headerActions,
     document.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      document.body.classList.remove("modal-open");
+      const index = modalStack.indexOf(titleId);
+      if (index >= 0) modalStack.splice(index, 1);
+      if (modalStack.length === 0) document.body.classList.remove("modal-open");
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [onClose]);
+  }, [titleId]);
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -32,12 +40,12 @@ export const Modal: React.FC<ModalProps> = ({ title, description, headerActions,
         className={["modal-card", className].filter(Boolean).join(" ")}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
+        aria-labelledby={titleId}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal-header">
           <div>
-            <h2 id="modal-title">{title}</h2>
+            <h2 id={titleId}>{title}</h2>
             {description && <p className="muted">{description}</p>}
           </div>
           <div className="modal-header-actions">

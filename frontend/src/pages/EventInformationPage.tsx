@@ -1,5 +1,6 @@
 import axios from "axios";
 import React, { useEffect, useState } from "react";
+
 import { useParams } from "react-router-dom";
 import { Modal } from "../components/Modal";
 import { useAuth } from "../contexts/AuthContext";
@@ -332,6 +333,7 @@ export const EventInformationPage: React.FC = () => {
           </div>
         </Modal>
       )}
+
       </section>
     </div>
   );

@@ -2,7 +2,7 @@ namespace Application.Services;
 
 public interface IGuestService
 {
-    Task<Entities.Guest> CreateGuestAsync(long eventId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null);
+    Task<Entities.Guest> CreateGuestAsync(long eventId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null, long? personId = null);
     Task<(Entities.Guest Guest, List<Entities.Guest> Companions)> CreateGuestWithCompanionsAsync(
         long eventId,
         long loginId,
@@ -14,13 +14,14 @@ public interface IGuestService
         IReadOnlyCollection<long> tagIds,
         IReadOnlyCollection<(string Name, long GroupId, long? CategoryId)> companions,
         long? placementId = null,
-        int? placementSeatNumber = null);
+        int? placementSeatNumber = null,
+        IReadOnlyList<string?>? companionEmails = null, long? personId = null, IReadOnlyList<long?>? companionPersonIds = null);
     Task<Entities.Guest?> GetGuestAsync(long guestId, bool includeDeleted = false);
     Task<Entities.Guest?> GetGuestByPublicIdAsync(Guid publicId);
     Task<List<Entities.Guest>> GetGuestsByEventAsync(long eventId);
     Task<List<Entities.Guest>> GetCompanionsAsync(long parentGuestId, long loginId);
-    Task<List<Entities.Guest>> SaveCompanionsAsync(long parentGuestId, long loginId, IReadOnlyCollection<(long? Id, string Name, long GroupId, long? CategoryId)> companions);
-    Task<(List<Entities.Guest> Items, int TotalCount, int Page, int PageSize)> GetGuestsPageByEventAsync(
+    Task<List<Entities.Guest>> SaveCompanionsAsync(long parentGuestId, long loginId, IReadOnlyCollection<(long? Id, string Name, long GroupId, long? CategoryId)> companions, IReadOnlyList<string?>? companionEmails = null, IReadOnlyList<long?>? companionPersonIds = null);
+    Task<(List<Entities.Guest> Items, int TotalCount, int Page, int PageSize, List<Entities.Guest>? Companions)> GetGuestsPageByEventAsync(
         long eventId,
         int page,
         int pageSize,
@@ -34,7 +35,8 @@ public interface IGuestService
         bool hasCompanions = false,
         bool includeDeleted = false,
         string? sortBy = null,
-        string? sortDirection = null);
+        string? sortDirection = null,
+        bool includeCompanions = false);
     Task<List<Entities.Guest>> GetGuestsByGroupAsync(long groupId);
     Task<List<Entities.Guest>> GetGuestsByStatusAsync(long eventId, string status);
     Task<List<Entities.Guest>> SearchGuestsForEventAsync(

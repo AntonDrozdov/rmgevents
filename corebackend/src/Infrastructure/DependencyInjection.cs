@@ -21,7 +21,11 @@ public static class DependencyInjection
                 npgsqlOptions.MigrationsHistoryTable("__EFMigrationsHistory", "corebackend");
             }));
         services.AddMemoryCache();
+        services.AddHttpContextAccessor();
         services.AddScoped<PlacementService>();
+        services.AddScoped<IEmailSender, SmtpEmailSender>();
+        services.AddScoped<ITicketRenderer, TicketRenderer>();
+        services.AddScoped<IInvitationService, InvitationService>();
         services.AddScoped<PlacementEditLockService>();
         
         services.AddScoped<IImageRepository, ImageRepository>();

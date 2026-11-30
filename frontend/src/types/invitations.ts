@@ -1,0 +1,23 @@
+export interface InvitationTemplate {
+  id: number; eventId: number; kind: "email" | "page"; name: string;
+  backgroundImageId: number | null; text: string; textColor: string; fontSize: number; isDefault: boolean;
+}
+export type InvitationTemplateInput = Pick<InvitationTemplate, "kind" | "name" | "backgroundImageId" | "text" | "textColor" | "fontSize">;
+export interface InvitationPreview {
+  guests: Array<{ id: number; name: string; email: string | null; parentGuestId: number | null; delivery: "email" | "main_guest"; error: string | null }>;
+  emailCount: number; companionCount: number;
+}
+export interface InvitationSendResult { sentCount: number; companionCount: number; errors: string[]; }
+export interface InvitationTicket { guestId: number; name: string; }
+export interface InvitationPageData {
+  eventName: string; name: string; status: string; template: InvitationTemplate;
+  consentDocumentId: number; ticketSent: boolean; tickets: InvitationTicket[];
+  consentRequired?: boolean;
+}
+export interface InvitationResponse { registered: boolean; ticketSent: boolean; deliveryError: string | null; tickets: InvitationTicket[]; }
+export interface ConsentDocument { id: number; fileName: string; createdAt: string; }
+export interface GuestMailAttempt {
+  id: number; mailType: string; recipientEmail: string; startedAt: string; completedAt: string | null;
+  status: string; errorCode: string | null; errorMessage: string | null; retryOfId: number | null;
+  attachments: Array<{ ticketId: number; eventGuestId: number }>;
+}

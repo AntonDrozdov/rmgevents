@@ -31,7 +31,9 @@ public sealed record GuestDto(
     DateTimeOffset? DeletedAt,
     long? DeletedByUserId,
     string? DeletedByName,
-    string? ParentGuestStatus = null);
+    string? ParentGuestStatus = null,
+    bool ManagerApproved = false,
+    long GuestId = 0);
 
 public sealed record PublicGuestDto(
     string Name,
@@ -50,6 +52,15 @@ public sealed record PagedResultDto<T>(
     int Page,
     int PageSize);
 
+public sealed record GuestPageDto(
+    List<GuestDto> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    // Additional companions of this page's guests. Companions already in Items are not repeated.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    List<GuestDto>? Companions = null);
+
 public sealed record GuestSearchResultDto(
     long Id,
     string Name,
@@ -65,7 +76,8 @@ public sealed record GuestDecisionDto(
     long? ActorUserId,
     string Action,
     string ActorName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? FromStatus = null, string? ToStatus = null, string? InitiatorKind = null);
 
 public sealed record CreateGuestRequest(
     string Name,
@@ -75,12 +87,14 @@ public sealed record CreateGuestRequest(
     [Required] long? CategoryId,
     List<long>? TagIds,
     long? PlacementId = null,
-    int? PlacementSeatNumber = null);
+    int? PlacementSeatNumber = null,
+    long? GuestId = null);
 
 public sealed record CreateGuestCompanionRequest(
     string Name,
     long GroupId,
-    [Required] long? CategoryId);
+    [Required] long? CategoryId,
+    string? Email = null, long? GuestId = null);
 
 public sealed record CreateGuestWithCompanionsRequest(
     string Name,
@@ -91,7 +105,8 @@ public sealed record CreateGuestWithCompanionsRequest(
     List<long>? TagIds,
     List<CreateGuestCompanionRequest>? Companions,
     long? PlacementId = null,
-    int? PlacementSeatNumber = null);
+    int? PlacementSeatNumber = null,
+    long? GuestId = null);
 
 public sealed record CreateGuestWithCompanionsResponse(
     string Message,
@@ -102,7 +117,8 @@ public sealed record CompanionInput(
     long? Id,
     string Name,
     long GroupId,
-    [Required] long? CategoryId);
+    [Required] long? CategoryId,
+    string? Email = null, long? GuestId = null);
 
 public sealed record SaveCompanionsRequest(List<CompanionInput> Companions);
 

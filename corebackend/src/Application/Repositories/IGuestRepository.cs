@@ -6,7 +6,7 @@ public interface IGuestRepository
     Task<Entities.Guest?> GetByPublicIdAsync(Guid publicId);
     Task<List<Entities.Guest>> GetByEventIdAsync(long eventId);
     Task<List<Entities.Guest>> GetCompanionsByParentIdAsync(long parentGuestId);
-    Task<(List<Entities.Guest> Items, int TotalCount, int Page)> GetPageByEventIdAsync(
+    Task<(List<Entities.Guest> Items, int TotalCount, int Page, List<Entities.Guest>? Companions)> GetPageByEventIdAsync(
         long eventId,
         string? search,
         IReadOnlyCollection<string> statuses,
@@ -20,7 +20,8 @@ public interface IGuestRepository
         string? sortBy,
         bool sortDescending,
         int page,
-        int pageSize);
+        int pageSize,
+        bool includeCompanions = false);
     Task<List<Entities.Guest>> GetForBulkAsync(long eventId, GuestSelection selection);
     Task<List<Entities.Guest>> GetByGroupIdAsync(long groupId);
     Task<bool> ExistsByGroupIdsAsync(IReadOnlyCollection<long> groupIds);

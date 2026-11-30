@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import { Modal } from "../components/Modal";
+import { ConsentDocumentSettings } from "../components/ConsentDocumentSettings";
 import { RmgLogo } from "../components/RmgLogo";
 import { AIMode } from "../components/AIMode";
 import { UserMenu } from "../components/UserMenu";
@@ -31,6 +32,7 @@ export const DashboardPage: React.FC = () => {
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [name, setName] = useState("");
   const [eventDate, setEventDate] = useState(getTodayInputValue);
   const [loading, setLoading] = useState(false);
@@ -155,6 +157,7 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <main className="dashboard-page">
+      {isSettingsOpen && <Modal title="Общие настройки приложения" onClose={() => setIsSettingsOpen(false)}><ConsentDocumentSettings disabled={false} /></Modal>}
       <header className="dashboard-header dashboard-mobile-header">
         <div className="dashboard-title-block">
           <div className="dashboard-mobile-brand">
@@ -192,6 +195,7 @@ export const DashboardPage: React.FC = () => {
 
       {canCreateEvent && (
         <div className="dashboard-create-row">
+          <button className="secondary-button" onClick={() => setIsSettingsOpen(true)}>Общие настройки</button>
           <button className="primary-button create-action-button dashboard-create-button" onClick={() => setIsCreateModalOpen(true)}>
             Создать мероприятие
           </button>

@@ -15,6 +15,7 @@ public sealed class AssistantTools(ApplicationDbContext db, IUserService users, 
     AssistantActions? actions = null, ILogger<AssistantTools>? logger = null) : IAssistantTools
 {
     public static object[] Definitions { get; } = [
+        Define("get_invitation_workflow", "Полная актуальная инструкция по приглашениям: пошаговый процесс и таблица смены статусов, письмо-приглашение, страница /approve, PDF-приглашение, сохранение PDF до SMTP и показа скачивания, три шаблона, согласие и документ, персональный код, принятие/отказ, сопровождающие с email и без, ошибки отправки, право скачать после отказа. Обязательно прочитай для объяснения этих правил. Не содержит секретов. Работает без выбранного мероприятия."),
         Define("get_event_summary", "Сводка гостей по статусам в доступной ветке групп текущего мероприятия."),
         Define("list_guests", "Список гостей по именам в доступной ветке групп. Возвращает до 100 гостей, отсортированных по имени, без контактных данных."),
         Define("search_guests", "Поиск гостей по части имени в доступной ветке. Возвращает до 20 имён, статусы и назначенные места, без контактов.",
@@ -67,6 +68,18 @@ public sealed class AssistantTools(ApplicationDbContext db, IUserService users, 
     public async Task<object> ExecuteAsync(string name, JsonElement arguments, long loginId, long? eventId, CancellationToken ct)
     {
         if (!DefinitionsNames.Contains(name)) return new { error = "unknown_tool" };
+        if (name == "get_invitation_workflow")
+        {
+            if (arguments.ValueKind != JsonValueKind.Object || arguments.EnumerateObject().Any()) return new { error = "invalid_arguments" };
+            var documents = new List<string>();
+            foreach (var resource in new[] { "WebApi.Documentation.Invitations", "WebApi.Documentation.GuestStorage" })
+            {
+                using var stream = typeof(AssistantKnowledge).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                documents.Add(await reader.ReadToEndAsync(ct));
+            }
+            return new { source = "Documentation/invitations.md; Documentation/guest-storage.md", content = string.Join("\n\n", documents) };
+        }
         if (name is "propose_action" or "propose_actions")
         {
             if (actions is null) return new { error = "writes_unavailable" };
@@ -257,7 +270,13 @@ public sealed class AssistantTools(ApplicationDbContext db, IUserService users, 
                     ? await db.TicketTemplates.AsNoTracking().Where(x => x.EventId == id).OrderBy(x => x.Name)
                         .Select(x => new { x.Id, x.Name, x.IsDefault, x.BackgroundImageId, x.QrX, x.QrY, x.QrSize, x.QrRadius }).Take(100).ToListAsync(ct)
                     : [];
-                return new { categories, tags, roles, staff, groupTemplates, placementTemplates, ticketTemplates };
+                var invitationTemplates = canCreateEvent
+                    ? await db.InvitationTemplates.AsNoTracking().Where(x => x.EventId == id).OrderBy(x => x.Name)
+                        .Select(x => new { x.Id, x.Kind, x.Name, x.IsDefault, x.BackgroundImageId, x.TextColor, x.FontSize }).Take(100).ToListAsync(ct) : [];
+                var consentDocument = canCreateEvent
+                    ? await db.ConsentDocuments.AsNoTracking().Where(x => x.EventId == null).OrderByDescending(x => x.Id)
+                        .Select(x => new { x.Id, x.FileName, x.CreatedAt }).FirstOrDefaultAsync(ct) : null;
+                return new { categories, tags, roles, staff, groupTemplates, placementTemplates, ticketTemplates, invitationTemplates, consentDocument };
             default: return new { error = "unknown_tool" };
         }
     }
@@ -337,7 +356,7 @@ public sealed class AssistantTools(ApplicationDbContext db, IUserService users, 
         return query is { Length: >= 2 and <= 100 } ? query : null;
     }
 
-    private static readonly HashSet<string> DefinitionsNames = ["get_event_summary", "list_guests", "search_guests", "get_guest_neighbors", "get_groups", "get_placements", "get_event_catalogs", "search_guests_across_events", "list_staff", "search_staff", "get_staff_summary", "search_staff_across_events", "propose_event_update", "propose_event_archive", "propose_action", "propose_actions"];
+    private static readonly HashSet<string> DefinitionsNames = ["get_invitation_workflow", "get_event_summary", "list_guests", "search_guests", "get_guest_neighbors", "get_groups", "get_placements", "get_event_catalogs", "search_guests_across_events", "list_staff", "search_staff", "get_staff_summary", "search_staff_across_events", "propose_event_update", "propose_event_archive", "propose_action", "propose_actions"];
 
     public static HashSet<long> GroupScope(IEnumerable<Group> groups, long root)
     {

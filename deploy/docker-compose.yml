@@ -7,6 +7,8 @@ services:
     env_file:
       - path: ./.env.ai
         required: false
+      - path: ./.env.smtp
+        required: false
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=rmgevents;Username=postgres;Password=Tgbyhn123

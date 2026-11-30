@@ -12,7 +12,9 @@ public sealed class GuestService(
     IPermissionService permissionService,
     IUserRepository userRepository,
     IEventStateGuard eventStateGuard,
-    IEventLogService eventLogService) : IGuestService
+    IEventLogService eventLogService,
+    IInvitationService? invitations = null,
+    Infrastructure.Data.ApplicationDbContext? db = null) : IGuestService
 {
     private static readonly HashSet<string> KnownStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -21,6 +23,8 @@ public sealed class GuestService(
         "admin_review",
         "approved",
         "invited",
+        "invitation_accepted",
+        "invitation_declined",
         "rejected"
     };
     private static readonly HashSet<string> KnownSortFields = new(StringComparer.OrdinalIgnoreCase)
@@ -33,8 +37,8 @@ public sealed class GuestService(
         "createdBy"
     };
 
-    public Task<Application.Entities.Guest> CreateGuestAsync(long eventId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null)
-        => placements.Transaction(eventId, () => CreateGuestCoreAsync(eventId, loginId, name, email, phone, groupId, categoryId, tagIds, placementId, placementSeatNumber, parentGuestId));
+    public Task<Application.Entities.Guest> CreateGuestAsync(long eventId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null, long? personId = null)
+        => placements.Transaction(eventId, () => CreateGuestCoreAsync(eventId, loginId, name, email, phone, groupId, categoryId, tagIds, placementId, placementSeatNumber, parentGuestId, personId));
 
     public Task<(Application.Entities.Guest Guest, List<Application.Entities.Guest> Companions)> CreateGuestWithCompanionsAsync(
         long eventId,
@@ -47,26 +51,29 @@ public sealed class GuestService(
         IReadOnlyCollection<long> tagIds,
         IReadOnlyCollection<(string Name, long GroupId, long? CategoryId)> companions,
         long? placementId = null,
-        int? placementSeatNumber = null)
+        int? placementSeatNumber = null,
+        IReadOnlyList<string?>? companionEmails = null, long? personId = null, IReadOnlyList<long?>? companionPersonIds = null)
     {
         if (companions.Count is < 1 or > 50)
             throw new InvalidOperationException("A guest can have from 1 to 50 companions");
+        if (companionEmails is not null && companionEmails.Count != companions.Count) throw new InvalidOperationException("Проверьте список email сопровождающих.");
+        if (companionPersonIds is not null && companionPersonIds.Count != companions.Count) throw new InvalidOperationException("Проверьте список карточек сопровождающих.");
 
         return placements.Transaction(eventId, async () =>
         {
             var guest = await CreateGuestCoreAsync(eventId, loginId, name, email, phone, groupId, categoryId, tagIds,
-                placementId, placementSeatNumber);
+                placementId, placementSeatNumber, personId: personId);
             var createdCompanions = new List<Application.Entities.Guest>(companions.Count);
 
-            foreach (var companion in companions)
+            foreach (var (companion, index) in companions.Select((value, index) => (value, index)))
             {
                 if (string.IsNullOrWhiteSpace(companion.Name))
                     throw new InvalidOperationException("Companion name is required");
                 if (!companion.CategoryId.HasValue)
                     throw new InvalidOperationException("Guest category is required");
 
-                createdCompanions.Add(await CreateGuestCoreAsync(eventId, loginId, companion.Name.Trim(), null, null,
-                    companion.GroupId, companion.CategoryId, [], null, null, guest.Id));
+                createdCompanions.Add(await CreateGuestCoreAsync(eventId, loginId, companion.Name.Trim(), companionEmails?[index], null,
+                    companion.GroupId, companion.CategoryId, [], null, null, guest.Id, companionPersonIds?[index]));
             }
 
             return (guest, createdCompanions);
@@ -81,9 +88,12 @@ public sealed class GuestService(
         string? phone,
         long groupId,
         long? categoryId,
-        IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null)
+        IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, long? parentGuestId = null, long? personId = null)
     {
         await eventStateGuard.EnsureActiveAsync(eventId);
+
+        email = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+        if (email is not null && !InvitationService.ValidEmail(email)) throw new InvalidOperationException("Некорректный email гостя.");
 
         // Проверяем разрешение
         if (!await permissionService.HasPermissionAsync(loginId, eventId, "create_guest"))
@@ -133,6 +143,12 @@ public sealed class GuestService(
             CreatedAt = DateTimeOffset.UtcNow
         };
         
+        if (personId.HasValue)
+        {
+            if (db is null) throw new InvalidOperationException("Справочник гостей недоступен.");
+            guest.Person = await new GuestDirectoryService(db, permissionService).Resolve(eventId, loginId, personId.Value);
+            guest.PersonId = guest.Person.Id;
+        }
         await guestRepository.AddAsync(guest);
         await guestRepository.SaveChangesAsync();
 
@@ -178,14 +194,16 @@ public sealed class GuestService(
     }
 
     public async Task<List<Application.Entities.Guest>> SaveCompanionsAsync(long parentGuestId, long loginId,
-        IReadOnlyCollection<(long? Id, string Name, long GroupId, long? CategoryId)> companions)
+        IReadOnlyCollection<(long? Id, string Name, long GroupId, long? CategoryId)> companions, IReadOnlyList<string?>? companionEmails = null, IReadOnlyList<long?>? companionPersonIds = null)
     {
         var parent = await guestRepository.GetByIdAsync(parentGuestId)
             ?? throw new InvalidOperationException("Guest not found");
+        if (companionPersonIds is not null && companionPersonIds.Count != companions.Count) throw new InvalidOperationException("Проверьте список карточек сопровождающих.");
         if (parent.ParentGuestId.HasValue)
             throw new InvalidOperationException("A companion cannot have companions");
         if (companions.Count > 50)
             throw new InvalidOperationException("A guest can have at most 50 companions at once");
+        if (companionEmails is not null && companionEmails.Count != companions.Count) throw new InvalidOperationException("Проверьте список email сопровождающих.");
         if (companions.Where(x => x.Id.HasValue).GroupBy(x => x.Id).Any(x => x.Count() > 1))
             throw new InvalidOperationException("The companion list contains duplicate guests");
 
@@ -209,7 +227,7 @@ public sealed class GuestService(
             }
 
             var saved = new List<Application.Entities.Guest>();
-            foreach (var companion in companions)
+            foreach (var (companion, index) in companions.Select((value, index) => (value, index)))
             {
                 if (string.IsNullOrWhiteSpace(companion.Name))
                     throw new InvalidOperationException("Companion name is required");
@@ -222,7 +240,7 @@ public sealed class GuestService(
                     {
                         var existing = await guestRepository.GetByIdAsync(companion.Id.Value)
                             ?? throw new InvalidOperationException("Companion not found");
-                        await UpdateGuestCoreAsync(existing.Id, loginId, companion.Name.Trim(), existing.Email, existing.Phone,
+                        await UpdateGuestCoreAsync(existing.Id, loginId, companion.Name.Trim(), companionEmails?[index] ?? existing.Email, existing.Phone,
                             companion.GroupId, companion.CategoryId, existing.GuestTags.Select(x => x.TagId).ToArray(),
                             existing.PlacementId, existing.PlacementSeatNumber);
                         return await guestRepository.GetByIdAsync(existing.Id) ?? existing;
@@ -230,15 +248,15 @@ public sealed class GuestService(
                 }
                 else
                 {
-                    saved.Add(await CreateGuestCoreAsync(parent.EventId, loginId, companion.Name.Trim(), null, null,
-                        companion.GroupId, companion.CategoryId, [], null, null, parentGuestId));
+                    saved.Add(await CreateGuestCoreAsync(parent.EventId, loginId, companion.Name.Trim(), companionEmails?[index], null,
+                        companion.GroupId, companion.CategoryId, [], null, null, parentGuestId, companionPersonIds?[index]));
                 }
             }
             return saved;
         });
     }
 
-    public async Task<(List<Application.Entities.Guest> Items, int TotalCount, int Page, int PageSize)> GetGuestsPageByEventAsync(
+    public async Task<(List<Application.Entities.Guest> Items, int TotalCount, int Page, int PageSize, List<Application.Entities.Guest>? Companions)> GetGuestsPageByEventAsync(
         long eventId,
         int page,
         int pageSize,
@@ -252,7 +270,8 @@ public sealed class GuestService(
         bool hasCompanions = false,
         bool includeDeleted = false,
         string? sortBy = null,
-        string? sortDirection = null)
+        string? sortDirection = null,
+        bool includeCompanions = false)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -307,9 +326,10 @@ public sealed class GuestService(
             normalizedSortBy,
             sortDescending,
             page,
-            pageSize);
+            pageSize,
+            includeCompanions);
 
-        return (result.Items, result.TotalCount, result.Page, pageSize);
+        return (result.Items, result.TotalCount, result.Page, pageSize, result.Companions);
     }
     
     public async Task<List<Application.Entities.Guest>> GetGuestsByGroupAsync(long groupId)
@@ -430,6 +450,7 @@ public sealed class GuestService(
             CreatedAt = now
         });
         guest.Status = nextStatus;
+        guest.ManagerApproved = nextStatus == "approved";
         guest.ApprovedAt = isAdministrator ? now : null;
         
         await guestRepository.UpdateAsync(guest);
@@ -487,6 +508,12 @@ public sealed class GuestService(
             CreatedAt = DateTimeOffset.UtcNow
         });
         guest.Status = "rejected";
+        guest.ManagerApproved = false;
+        guest.InvitationTokenHash = null;
+        guest.InvitationEmail = null;
+        guest.DeliveryOwnerGuestId = null;
+        guest.PlacementId = null;
+        guest.PlacementSeatNumber = null;
         
         await guestRepository.UpdateAsync(guest);
         await guestRepository.SaveChangesAsync();
@@ -502,47 +529,14 @@ public sealed class GuestService(
         return true;
     });
 
-    public Task InviteGuestAsync(long guestId, long inviterLoginId) => placements.GuestTransaction(guestId, async () =>
+    public async Task InviteGuestAsync(long guestId, long inviterLoginId)
     {
-        var guest = await guestRepository.GetByIdAsync(guestId);
-        if (guest == null)
-            throw new InvalidOperationException($"Guest {guestId} not found");
-
-        await eventStateGuard.EnsureActiveAsync(guest.EventId);
-
-        if (!await permissionService.HasPermissionAsync(inviterLoginId, guest.EventId, "create_guest"))
-            throw new UnauthorizedAccessException("No permission to invite guests");
-
-        await EnsureCanManageGuestAsync(guest, inviterLoginId);
-        await EnsureParentAllowsProgressAsync(guest);
-
-        if (guest.Status != "approved")
-            throw new InvalidOperationException("Only an approved guest can be invited");
-
-        var actor = await GetActorAsync(inviterLoginId, guest.EventId);
-        guest.Decisions.Add(new Application.Entities.GuestDecision
-        {
-            ActorUserId = actor.Id,
-            ActorName = FormatUserName(actor),
-            Action = "invited",
-            CreatedAt = DateTimeOffset.UtcNow
-        });
-        guest.Status = "invited";
-
-        await guestRepository.UpdateAsync(guest);
-        await guestRepository.SaveChangesAsync();
-
-        await eventLogService.AddAsync(
-            guest.EventId,
-            inviterLoginId,
-            "invited",
-            "Guest",
-            guest.Id,
-            "Гость приглашён",
-            $"Гость: {guest.Name}");
-        return true;
-    });
-
+        if (invitations is null) throw new InvalidOperationException("Сервис отправки приглашений не настроен.");
+        var guest = await guestRepository.GetByIdAsync(guestId) ?? throw new InvalidOperationException("Guest not found");
+        var selection = new Application.Repositories.GuestSelection(false, [guestId], [], null, [], false, [], [], [], [], false);
+        var result = await invitations.SendAsync(guest.EventId, inviterLoginId, selection);
+        if (result.Errors.Count > 0) throw new InvalidOperationException(string.Join("; ", result.Errors));
+    }
     public Task RestoreGuestToSavedAsync(long guestId, long loginId) => placements.GuestTransaction(guestId, async () =>
     {
         var guest = await guestRepository.GetByIdAsync(guestId);
@@ -624,6 +618,8 @@ public sealed class GuestService(
         long? categoryId,
         IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null)
     {
+        email = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+        if (email is not null && !InvitationService.ValidEmail(email)) throw new InvalidOperationException("Некорректный email гостя.");
         var guest = await guestRepository.GetByIdAsync(guestId);
         if (guest == null)
             throw new InvalidOperationException($"Guest {guestId} not found");
@@ -654,6 +650,11 @@ public sealed class GuestService(
         guest.PlacementId = placementId;
         guest.PlacementSeatNumber = resolvedSeatNumber;
         guest.Name = name;
+        if (!string.Equals(guest.Email?.Trim(), email?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            guest.InvitationTokenHash = null;
+            if (guest.Status == "invited") guest.Status = "approved";
+        }
         guest.Email = email;
         guest.Phone = phone;
         guest.GroupId = groupId;
@@ -778,6 +779,13 @@ public sealed class GuestService(
         var normalized = NormalizeSelection(selection);
         var guests = await guestRepository.GetForBulkAsync(eventId, normalized);
         var reasons = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (action == "invite")
+        {
+            if (invitations is null) throw new InvalidOperationException("Сервис отправки приглашений не настроен.");
+            var delivery = await invitations.SendAsync(eventId, loginId, normalized);
+            return new GuestBulkActionResult(guests.Count, delivery.SentCount + delivery.CompanionCount,
+                guests.Count - delivery.SentCount - delivery.CompanionCount, delivery.Errors.Select(error => new GuestBulkSkipReason(error, 1)).ToList());
+        }
         var changed = 0;
 
         foreach (var guest in guests)
@@ -859,7 +867,9 @@ public sealed class GuestService(
             return action == "restore_deleted" ? null : "Гость удалён";
         if (action == "restore_deleted") return "Гость не удалён";
         if (action == "submit" && guest.Status != "saved") return "Неверный текущий статус";
-        if (action == "invite" && guest.Status != "approved") return "Неверный текущий статус";
+        if (action == "invite" && guest.Status is not ("approved" or "invitation_declined")) return "Неверный текущий статус";
+        if (action == "invite" && !string.IsNullOrWhiteSpace(guest.Email) && !InvitationService.ValidEmail(guest.Email)) return "Некорректный email";
+        if (action == "invite" && string.IsNullOrWhiteSpace(guest.Email) && !guest.ParentGuestId.HasValue) return "Укажите email основного гостя";
         if (action == "restore_to_saved" && guest.Status != "rejected") return "Неверный текущий статус";
         if (action == "reject" && guest.Status is "saved" or "rejected") return "Неверный текущий статус";
         if (action == "approve")
@@ -946,6 +956,8 @@ public sealed class GuestService(
         "admin_review" => "На согласовании администратора",
         "approved" => "Согласован",
         "invited" => "Приглашён",
+        "invitation_accepted" => "Принял приглашение",
+        "invitation_declined" => "Отказался от приглашения",
         "rejected" => "Отклонён",
         _ => status
     };

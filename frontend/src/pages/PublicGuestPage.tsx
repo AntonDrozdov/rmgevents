@@ -4,7 +4,7 @@ import { useParams } from "react-router-dom";
 import { PublicGuestDto } from "../types";
 import { apiClient } from "../services/apiClient";
 
-const labels: Record<string, string> = { saved: "Сохранён", on_review: "На согласовании", admin_review: "На согласовании у администратора", approved: "Согласован", invited: "Приглашён", rejected: "Отклонён" };
+const labels: Record<string, string> = { saved: "Сохранён", on_review: "На согласовании", admin_review: "На согласовании у администратора", approved: "Согласован", invited: "Приглашён", invitation_accepted: "Принял приглашение", invitation_declined: "Отказался от приглашения", rejected: "Отклонён" };
 
 export const PublicGuestPage: React.FC = () => {
   const { publicId = "" } = useParams();

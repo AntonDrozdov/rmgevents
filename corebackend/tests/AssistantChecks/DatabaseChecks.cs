@@ -15,6 +15,7 @@ public static class DatabaseChecks
 {
     public static async Task Run(string connection, Action<bool, string> check)
     {
+        await GuestStorageMigrationChecks.Run(connection, check);
         // Always create and drop a unique disposable database, never migrate the configured application DB.
         var cs = new NpgsqlConnectionStringBuilder(connection) { Database = "assistant_checks_" + Guid.NewGuid().ToString("N") };
         await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(cs.ConnectionString).Options);
@@ -305,7 +306,7 @@ public static class DatabaseChecks
             check((await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1002)).Status == "rejected", "main guest approval does not advance companions");
             db.Guests.Add(FamilyGuest(2000, "approved"));
             await db.SaveChangesAsync();
-            await db.Database.ExecuteSqlRawAsync("SELECT setval(pg_get_serial_sequence('corebackend.guests', 'id'), (SELECT MAX(id) FROM corebackend.guests))");
+            await db.Database.ExecuteSqlRawAsync("SELECT setval(pg_get_serial_sequence('corebackend.event_guests', 'id'), (SELECT MAX(id) FROM corebackend.event_guests))");
             var addedCompanions = await lifecycle.SaveCompanionsAsync(2000, 1, [(null, "Independent companion", 2, 1)]);
             check(addedCompanions.Single().Status == "saved", "companion added to approved main guest starts saved");
 
@@ -339,9 +340,13 @@ public static class DatabaseChecks
             await db.Events.Where(item => item.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsArchived, false));
             db.ChangeTracker.Clear();
             var migrator = db.GetService<IMigrator>();
+            var beforeStorageReplay = await db.Guests.AsNoTracking().Select(x => new { x.Id, x.PublicId, x.Name, x.Email, x.Phone }).ToListAsync();
             await migrator.MigrateAsync("20261102090000_AddGuestCompanions");
-            await db.Guests.Where(guest => guest.Id == 1001).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.Status, "approved"));
+            await db.Database.ExecuteSqlRawAsync("UPDATE corebackend.guests SET status = 'approved' WHERE id = 1001");
             await migrator.MigrateAsync();
+            db.ChangeTracker.Clear();
+            var afterStorageReplay = await db.Guests.AsNoTracking().Select(x => new { x.Id, x.PublicId, x.Name, x.Email, x.Phone }).ToListAsync();
+            check(beforeStorageReplay.OrderBy(x => x.Id).SequenceEqual(afterStorageReplay.OrderBy(x => x.Id)), "storage migration preserves participation IDs, QR identifiers and personal data through downgrade and upgrade");
             check((await db.Guests.AsNoTracking().SingleAsync(guest => guest.Id == 1001)).Status == "rejected", "migration fixes existing companions of rejected main guests");
             check(await db.GuestDecisions.AnyAsync(decision => decision.GuestId == 1001 && decision.Action == "rejected" && decision.ActorName == "Система"), "legacy correction records a system decision");
             check(await db.EventLogs.AnyAsync(log => log.EntityId == 1001 && log.Action == "rejected" && log.ActorName == "Система"), "legacy correction records an event log");
@@ -382,6 +387,40 @@ public static class DatabaseChecks
             lifecycleCanCreate = true;
             lifecycleCanApprove = true;
             lifecycleInScope = true;
+            var pageWithCompanions = await lifecycle.GetGuestsPageByEventAsync(1, 1, 1, "Creation-tab guest", includeCompanions: true);
+            check(pageWithCompanions.TotalCount == 1 && pageWithCompanions.PageSize == 1
+                && pageWithCompanions.Items.Single().Id == creationFamily.Guest.Id
+                && pageWithCompanions.Companions!.Select(guest => guest.Id).ToHashSet().SetEquals(creationFamily.Companions.Select(guest => guest.Id)),
+                "guest page includes complete companions outside the filter without changing pagination totals");
+            check(pageWithCompanions.Companions!.All(guest => guest.ParentGuest?.Status == "saved"
+                && guest.Group != null && guest.GuestCategory?.Category != null && guest.CreatedByUser?.Role != null),
+                "batched companions include the related data required for display and editing");
+            var legacyPage = await lifecycle.GetGuestsPageByEventAsync(1, 1, 1, "Creation-tab guest");
+            check(legacyPage.Companions == null && legacyPage.TotalCount == pageWithCompanions.TotalCount,
+                "existing list clients do not load companions unless requested");
+            var companionOnlyPage = await lifecycle.GetGuestsPageByEventAsync(1, 1, 1, "Creation-tab companion 1", includeCompanions: true);
+            check(companionOnlyPage.TotalCount == 1 && companionOnlyPage.Items.Count == 1
+                && companionOnlyPage.Items[0].ParentGuestId == creationFamily.Guest.Id
+                && companionOnlyPage.Items[0].ParentGuest?.Name == "Creation-tab guest"
+                && companionOnlyPage.Companions!.Count == 0,
+                "companion-only page keeps its page size and never loads off-page parents or siblings");
+            var wholeFamilyPage = await lifecycle.GetGuestsPageByEventAsync(1, 1, 3, "Creation-tab", includeCompanions: true);
+            check(wholeFamilyPage.TotalCount == 3 && wholeFamilyPage.Items.Count == 3 && wholeFamilyPage.Companions!.Count == 0,
+                "companions already in the paginated guest list are not returned twice");
+            var otherEventPage = await lifecycle.GetGuestsPageByEventAsync(2, 1, 20, null, includeCompanions: true);
+            check(otherEventPage.Companions!.Count == 0 && otherEventPage.Items.All(guest => guest.EventId == 2),
+                "companion batching never includes another event's families");
+            var guestsController = new Api.Controllers.GuestsController(lifecycle);
+            var pageAction = await guestsController.GetGuests(1, pageSize: 1, search: "Creation-tab guest", includeCompanions: true);
+            var pageDto = (Api.Contracts.GuestPageDto)((Microsoft.AspNetCore.Mvc.OkObjectResult)pageAction.Result!).Value!;
+            check(pageDto.Companions!.Count == 2 && pageDto.Companions.All(guest => guest.ParentGuestStatus == "saved" && guest.CategoryId == 1),
+                "guest list HTTP response maps full companion DTOs in the same response");
+            var deletedChildId = creationFamily.Companions[0].Id;
+            await db.Guests.Where(guest => guest.Id == deletedChildId).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.IsDeleted, true));
+            var withDeleted = await lifecycle.GetGuestsPageByEventAsync(1, 1, 1, "Creation-tab guest", includeDeleted: true, includeCompanions: true);
+            check(withDeleted.Companions!.Count == 1 && withDeleted.Companions.All(guest => !guest.IsDeleted),
+                "expanded companion families exclude deleted children even when deleted rows are included in the page");
+            await db.Guests.Where(guest => guest.Id == deletedChildId).ExecuteUpdateAsync(setters => setters.SetProperty(guest => guest.IsDeleted, false));
             var guestCountBeforeFailedCreation = await db.Guests.CountAsync();
             await DenyGuestChange(() => lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Rollback creation-tab guest", null, null, 2, 1, [],
                 [("Rollback creation-tab companion 1", 2, 1), ("Rollback creation-tab companion 2", 2, 999999)]),
@@ -394,6 +433,8 @@ public static class DatabaseChecks
             var tooManyCompanions = Enumerable.Range(1, 51).Select(index => ("Limit companion " + index, 2L, (long?)1)).ToArray();
             await DenyGuestChange(() => lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Over-limit creation-tab guest", null, null, 2, 1, [], tooManyCompanions),
                 "combined creation enforces the 50 companion limit");
+            await InvitationChecks.Run(db, check);
+            await GuestStorageChecks.Run(db, check);
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }

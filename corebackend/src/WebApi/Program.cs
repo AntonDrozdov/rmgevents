@@ -10,10 +10,21 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using WebApi;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    options.AddPolicy("public-invitations", context => RateLimitPartition.GetFixedWindowLimiter(
+        (context.Connection.RemoteIpAddress?.ToString() ?? "unknown") + "|" +
+        (context.Request.RouteValues["code"] is string code && code.Length == 64
+            ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(code))) : "invalid"),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 builder.Services.AddAssistant();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddInfrastructure(
@@ -117,6 +128,8 @@ app.UseSwaggerUI(options =>
 });
 
 app.UseAuthentication();
+app.UseRouting();
+app.UseRateLimiter();
 app.Use(async (context, next) =>
 {
     var mustChangePassword = context.User.FindFirst("must_change_password")?.Value;

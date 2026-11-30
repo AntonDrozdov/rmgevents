@@ -317,6 +317,9 @@ export interface UpdateUserRequest {
 }
 
 export interface GuestDto {
+  /** Shared person ID; id below remains the event participation ID. */
+  guestId?: number;
+  managerApproved?: boolean;
   publicId: string;
   placementId?: number | null;
   placementSeatNumber?: number | null;
@@ -349,8 +352,10 @@ export interface GuestDto {
 }
 
 export interface CompanionInput {
+  guestId?: number;
   id?: number | null;
   name: string;
+  email?: string;
   groupId: number;
   categoryId: number | null;
 }
@@ -399,6 +404,10 @@ export interface PagedResultDto<T> {
   pageSize: number;
 }
 
+export interface GuestPageDto extends PagedResultDto<GuestDto> {
+  companions?: GuestDto[];
+}
+
 export interface GuestSearchResultDto {
   id: number;
   name: string;
@@ -411,6 +420,9 @@ export interface GuestSearchResultDto {
 }
 
 export interface GuestDecisionDto {
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  initiatorKind?: string | null;
   id: number;
   actorUserId?: number | null;
   action: "submitted_for_review" | "reviewer_approved" | "admin_approved" | "invited" | "rejected" | "restored_to_saved" | string;
@@ -419,6 +431,7 @@ export interface GuestDecisionDto {
 }
 
 export interface CreateGuestRequest {
+  guestId?: number;
   placementId?: number | null;
   placementSeatNumber?: number | null;
   name: string;

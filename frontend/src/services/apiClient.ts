@@ -1,5 +1,7 @@
 import { Placement, PlacementEditLockStatus, PlacementInput, PlacementGuest, PlacementTemplate } from "../types/placements";
 import axios, { AxiosInstance } from "axios";
+import type { GuestPageDto } from "../types";
+import type { ConsentDocument, InvitationPageData, InvitationPreview, InvitationResponse, InvitationSendResult, InvitationTemplate, InvitationTemplateInput } from "../types/invitations";
 export interface AssistantAction {
   id: string; eventId: number | null; title: string; expiresAt: string;
   compactSummary?: string | null;
@@ -393,12 +395,59 @@ class ApiClient {
     return response.data;
   }
 
+  async getInvitationTemplates(eventId: string): Promise<InvitationTemplate[]> {
+    return (await this.client.get(`/events/${eventId}/invitation-templates`)).data;
+  }
+  async saveInvitationTemplate(eventId: string, input: InvitationTemplateInput, id?: number): Promise<InvitationTemplate> {
+    const url = `/events/${eventId}/invitation-templates${id ? `/${id}` : ""}`;
+    return (await (id ? this.client.put(url, input) : this.client.post(url, input))).data;
+  }
+  async setInvitationTemplateDefault(eventId: string, id: number) { await this.client.post(`/events/${eventId}/invitation-templates/${id}/default`); }
+  async deleteInvitationTemplate(eventId: string, id: number) { await this.client.delete(`/events/${eventId}/invitation-templates/${id}`); }
+  async getConsentDocument(): Promise<ConsentDocument | null> {
+    return (await this.client.get(`/settings/consent-document`)).data || null;
+  }
+  async searchGuestDirectory(eventId: string, query: string): Promise<import("../components/GuestDirectoryPicker").DirectoryGuest[]> {
+    return (await this.client.get(`/events/${eventId}/guest-directory`, { params: { query } })).data;
+  }
+  async getGuestMailAttempts(eventId: string, guestId: number): Promise<import("../types/invitations").GuestMailAttempt[]> {
+    return (await this.client.get(`/events/${eventId}/guests/${guestId}/mail-attempts`)).data;
+  }
+  async uploadConsentDocument(file: File): Promise<ConsentDocument> {
+    const form = new FormData(); form.append("file", file);
+    return (await this.client.post(`/settings/consent-document`, form)).data;
+  }
+  async previewInvitations(eventId: string, selection: GuestBulkSelectionRequest): Promise<InvitationPreview> {
+    return (await this.client.post(`/events/${eventId}/guests/invitations/preview`, selection)).data;
+  }
+  async sendInvitations(eventId: string, selection: GuestBulkSelectionRequest): Promise<InvitationSendResult> {
+    return (await this.client.post(`/events/${eventId}/guests/invitations/send`, selection, { timeout: 0 })).data;
+  }
+  async downloadGuestInvitation(eventId: string, guestId: number, templateId?: number): Promise<Blob> {
+    return (await this.client.get(`/events/${eventId}/guests/${guestId}/ticket`, { params: { templateId }, responseType: "blob" })).data;
+  }
+  async getInvitationPage(code: string): Promise<InvitationPageData> {
+    return (await this.client.get(`/public/invitations/${encodeURIComponent(code)}`)).data;
+  }
+  async acceptInvitation(code: string, name: string, consent: boolean, consentDocumentId: number): Promise<InvitationResponse> {
+    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/accept`, { name, consent, consentDocumentId }, { timeout: 0 })).data;
+  }
+  async declineInvitation(code: string) { await this.client.post(`/public/invitations/${encodeURIComponent(code)}/decline`); }
+  async retryInvitationTickets(code: string): Promise<InvitationResponse> {
+    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/retry-tickets`, {}, { timeout: 0 })).data;
+  }
+  async downloadPublicInvitation(code: string, guestId: number): Promise<Blob> {
+    return (await this.client.get(`/public/invitations/${encodeURIComponent(code)}/tickets/${guestId}`, { responseType: "blob" })).data;
+  }
+
   async getGuests(
     eventId: string | number,
-    query: { page?: number; pageSize?: number; search?: string; statuses?: string[]; eligibleForSeating?: boolean; categoryIds?: number[]; tagIds?: number[]; groupIds?: number[]; createdByUserIds?: number[]; hasCompanions?: boolean; includeDeleted?: boolean; sortBy?: string; sortDirection?: "asc" | "desc" } = {}
-  ): Promise<PagedResultDto<GuestDto>> {
-    const response = await this.client.get<PagedResultDto<GuestDto>>(`/events/${eventId}/guests`, {
+    query: { page?: number; pageSize?: number; search?: string; statuses?: string[]; eligibleForSeating?: boolean; categoryIds?: number[]; tagIds?: number[]; groupIds?: number[]; createdByUserIds?: number[]; hasCompanions?: boolean; includeDeleted?: boolean; includeCompanions?: boolean; sortBy?: string; sortDirection?: "asc" | "desc" } = {},
+    signal?: AbortSignal
+  ): Promise<GuestPageDto> {
+    const response = await this.client.get<GuestPageDto>(`/events/${eventId}/guests`, {
       params: query,
+      signal,
       paramsSerializer: { indexes: null },
     });
     return response.data;
@@ -416,10 +465,6 @@ class ApiClient {
   async getGuest(eventId: string | number, guestId: number): Promise<GuestDto> {
     const response = await this.client.get<GuestDto>(`/events/${eventId}/guests/${guestId}`);
     return response.data;
-  }
-
-  async getGuestCompanions(eventId: string | number, guestId: number): Promise<GuestDto[]> {
-    return (await this.client.get<GuestDto[]>(`/events/${eventId}/guests/${guestId}/companions`)).data;
   }
 
   async saveGuestCompanions(eventId: string | number, guestId: number, companions: CompanionInput[]): Promise<GuestDto[]> {

@@ -71,7 +71,7 @@ export const EventSettingsPage: React.FC<EventSettingsPageProps> = ({ children }
       )}
       {canOpenSettings && (
         <NavLink className={tabClassName} to={`/events/${eventId}/ticket-templates`} onClick={() => setIsMobileMenuOpen(false)}>
-          Шаблоны билетов
+          Шаблоны
         </NavLink>
       )}
       {canOpenSettings && (
