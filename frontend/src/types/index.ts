@@ -282,6 +282,7 @@ export interface UserDto {
 
 export interface UserSearchResultDto {
   id: number;
+  loginId: number;
   login: string;
   name: string;
   surname: string;
@@ -291,6 +292,7 @@ export interface UserSearchResultDto {
   eventName?: string | null;
   roleName?: string | null;
   groupName?: string | null;
+  alreadyInEvent: boolean;
 }
 
 export interface CreateUserRequest {
@@ -303,6 +305,7 @@ export interface CreateUserRequest {
   roleId: number;
   groupId: number;
   organizationEmployeeId?: number | null;
+  existingLoginId?: number | null;
 }
 
 export interface UpdateUserRequest {
@@ -316,7 +319,27 @@ export interface UpdateUserRequest {
   groupId: number;
 }
 
-export interface GuestDto {
+export interface GuestNameParts {
+  surname: string;
+  firstName: string;
+  patronymic: string;
+}
+
+export interface GuestIdentity extends GuestNameParts {
+  email: string;
+  phone: string;
+}
+
+export interface DirectoryGuest extends GuestNameParts {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  alreadyAdded: boolean;
+  deletedInCurrentEvent?: boolean;
+}
+
+export interface GuestDto extends Partial<GuestNameParts> {
   /** Shared person ID; id below remains the event participation ID. */
   guestId?: number;
   managerApproved?: boolean;
@@ -352,6 +375,8 @@ export interface GuestDto {
 }
 
 export interface CompanionInput {
+  nameParts?: GuestNameParts;
+  phone?: string;
   guestId?: number;
   id?: number | null;
   name: string;
@@ -431,6 +456,7 @@ export interface GuestDecisionDto {
 }
 
 export interface CreateGuestRequest {
+  nameParts?: GuestNameParts;
   guestId?: number;
   placementId?: number | null;
   placementSeatNumber?: number | null;

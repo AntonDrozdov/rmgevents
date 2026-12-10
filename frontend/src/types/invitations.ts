@@ -10,6 +10,7 @@ export interface InvitationPreview {
 export interface InvitationSendResult { sentCount: number; companionCount: number; errors: string[]; }
 export interface InvitationTicket { guestId: number; name: string; }
 export interface InvitationPageData {
+  surname?: string | null; firstName?: string | null; patronymic?: string | null;
   eventName: string; name: string; status: string; template: InvitationTemplate;
   consentDocumentId: number; ticketSent: boolean; tickets: InvitationTicket[];
   consentRequired?: boolean;

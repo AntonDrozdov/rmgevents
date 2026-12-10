@@ -159,8 +159,8 @@ export const CategoriesPage: React.FC = () => {
 
     {isModalOpen && (
       <Modal
-        title={editingCategory ? "Редактировать категорию" : "Создать категорию"}
-        description="Укажите название и цвет категории. Цвет будет отображаться в строках гостей."
+        title={editingCategory ? "Редактирование категории" : "Добавление категории"}
+        className="entity-form-modal"
         onClose={closeModal}
       >
         {error && <div className="alert alert-error">{error}</div>}

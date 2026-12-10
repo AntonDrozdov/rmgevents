@@ -27,7 +27,8 @@ public sealed class UserService(
         string? tel,
         long roleId,
         long groupId,
-        long? organizationEmployeeId)
+        long? organizationEmployeeId,
+        long? existingLoginId = null)
     {
         if (string.IsNullOrWhiteSpace(loginValue))
             throw new InvalidOperationException("Login is required");
@@ -40,7 +41,19 @@ public sealed class UserService(
 
         try
         {
-            var login = await loginRepository.GetByLoginAsync(loginValue);
+            Application.Entities.Login? login;
+            if (existingLoginId.HasValue)
+            {
+                login = await loginRepository.GetByIdAsync(existingLoginId.Value)
+                    ?? throw new InvalidOperationException("Выбранная учётная запись сотрудника не найдена.");
+                if (!string.Equals(login.LoginValue, loginValue, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Логин не соответствует выбранной учётной записи сотрудника.");
+            }
+            else
+            {
+                login = await loginRepository.GetByLoginAsync(loginValue);
+            }
+
             if (login != null && await userRepository.GetByLoginAndEventAsync(login.Id, eventId) != null)
                 throw new InvalidOperationException(
                     "Сотрудник с таким логином уже существует в этом мероприятии.");
@@ -106,7 +119,7 @@ public sealed class UserService(
         return await userRepository.GetByLoginAndEventAsync(loginId, eventId);
     }
 
-    public async Task<List<Application.Entities.User>> SearchUsersForEventAsync(
+    public async Task<List<(Application.Entities.User User, bool AlreadyInEvent)>> SearchUsersForEventAsync(
         long eventId,
         string? login,
         string? surname,

@@ -94,7 +94,7 @@ Backend формирует PDF по зафиксированному оформ�
 
 ## Конфигурация SMTP
 
-Скопируйте `deploy/.env.smtp.example` в `deploy/.env.smtp` и заполните Smtp__Host, Smtp__Port, Smtp__Security, Smtp__Username, Smtp__Password, Smtp__FromAddress, Smtp__FromName, Smtp__PublicBaseUrl. Публичный адрес — существующий домен приложения без `/approve`, например https://events.example.com. Для 587 обычно StartTls, для 465 — SslOnConnect. None используется только для изолированного тестового SMTP.
+Скопируйте `deploy/.env.smtp.example` в `env/.env.smtp` и заполните Smtp__Host, Smtp__Port, Smtp__Security, Smtp__Username, Smtp__Password, Smtp__FromAddress, Smtp__FromName, Smtp__PublicBaseUrl. Публичный адрес — существующий домен приложения без `/approve`, например https://events.example.com. Для 587 обычно StartTls, для 465 — SslOnConnect. None используется только для изолированного тестового SMTP.
 
 Compose подключает `.env.smtp` отдельно от `.env.ai`. `transfer-images.cmd` переносит оба необязательных файла за один SSH-сеанс и устанавливает права 600. После изменения настроек backend нужно пересоздать. Пароли не входят в Git, документацию, Docker-образы или ответы AIMode. AIMode объясняет настройку, но не читает SMTP-пароль и не загружает документ через чат.
 

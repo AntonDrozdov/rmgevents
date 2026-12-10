@@ -47,7 +47,7 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                 value = referer.GetLeftPart(UriPartial.Authority);
         }
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo))
-            throw new InvalidOperationException("Укажите публичный адрес приложения в Smtp__PublicBaseUrl файла deploy/.env.smtp.");
+            throw new InvalidOperationException("Укажите публичный адрес приложения в Smtp__PublicBaseUrl файла env/.env.smtp.");
         return value!;
     }
     private static string Hash(string code) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
@@ -86,7 +86,8 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         var parent = guest.ParentGuestId.HasValue ? await db.Guests.SingleOrDefaultAsync(x => x.Id == guest.ParentGuestId) : null;
         var familyReinvite = string.IsNullOrWhiteSpace(guest.Email) && guest.Status == "invited"
             && parent is not null && selected.Contains(parent.Id) && parent.Status is "approved" or "invitation_declined";
-        if (guest.IsDeleted || !IsApproved(guest) || (guest.Status is not ("approved" or "invitation_declined") && !familyReinvite)) return "Требуется действующее согласование и статус «Согласован» или «Отказался от приглашения»";
+        var repeatEmail = guest.Status == "invited" && !string.IsNullOrWhiteSpace(guest.Email);
+        if (guest.IsDeleted || !IsApproved(guest) || (guest.Status is not ("approved" or "invitation_declined") && !familyReinvite && !repeatEmail)) return "Требуется действующее согласование и статус «Согласован», «Приглашён» или «Отказался от приглашения»";
         if (parent?.Status == "rejected" || (guest.ParentGuestId.HasValue && parent is null)) return "Согласование основного гостя отозвано";
         if (!string.IsNullOrWhiteSpace(guest.Email)) return ValidEmail(guest.Email) ? null : "Некорректный email";
         if (!guest.ParentGuestId.HasValue) return "Для основного гостя обязателен email";
@@ -113,7 +114,7 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         var pageTemplate = await db.InvitationTemplates.AsNoTracking().SingleOrDefaultAsync(x => x.EventId == eventId && x.Kind == "page" && x.IsDefault)
             ?? throw new InvalidOperationException("Создайте и выберите шаблон страницы-приглашения.");
         var document = await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync()
-            ?? throw new InvalidOperationException("Загрузите документ согласия в настройках мероприятия.");
+            ?? throw new InvalidOperationException("Загрузите PDF-документ согласия на дашборде в разделе «Общие настройки».");
         var ticket = await DefaultTicket(eventId);
         var selected = await Selected(eventId, loginId, selection);
         var ids = selected.Select(x => x.Id).ToHashSet();
@@ -143,7 +144,7 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                     }
                     var html = $"<html><body><div style=\"max-width:640px;margin:auto;padding:40px;{background}\"><div style=\"padding:24px;background:#ffffffed;color:{emailTemplate.TextColor};font-size:{emailTemplate.FontSize}px\">{WebUtility.HtmlEncode(text).Replace("\n", "<br>")}<p><a style=\"display:inline-block;padding:12px 20px;background:#292962;color:white;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url)}\">Принять</a> <a style=\"display:inline-block;padding:12px 20px;background:#eee;color:#222;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url + "?action=decline")}\">Отклонить</a></p></div></div></body></html>";
                     await new GuestMailDelivery(db, mail).SendAsync(guest.Id, actor.Id, "invitation", guest.Email!.Trim(), $"Приглашение на мероприятие «{eventName}»", $"{text}\nПринять: {url}\nОтклонить: {url}?action=decline", html, files, [], ct);
-                    if (!guest.ParentGuestId.HasValue)
+                    if (!guest.ParentGuestId.HasValue && guest.Status != "invited")
                     {
                         var previousFamily = await db.Guests.Where(x => x.ParentGuestId == guest.Id && x.DeliveryOwnerGuestId == guest.Id).ToListAsync();
                         foreach (var companion in previousFamily)
@@ -231,15 +232,24 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         var sent = guest.Status == "invitation_accepted" && (await Bundle(guest)).All(x => x.TicketSentAt.HasValue);
         var documentId = await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync() ?? snapshot.ConsentDocumentId;
         return new(guest.Event!.Name, guest.Name, guest.Status, snapshot.Template, documentId, sent, tickets,
-            guest.ConsentAcceptedAt is null || guest.ConsentDocumentId != documentId);
+            guest.ConsentAcceptedAt is null || guest.ConsentDocumentId != documentId,
+            guest.Person.Surname, guest.Person.FirstName, guest.Person.Patronymic);
     }
     public async Task<ConsentDocument> GetConsentAsync(string code)
     {
         var page = await GetPageAsync(code);
         return await db.ConsentDocuments.AsNoTracking().SingleAsync(x => x.Id == page.ConsentDocumentId);
     }
-    public async Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null)
+    public async Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null, GuestNameParts? nameParts = null)
     {
+        if (nameParts is not null)
+        {
+            if (string.IsNullOrWhiteSpace(nameParts.Surname) || string.IsNullOrWhiteSpace(nameParts.FirstName))
+                throw new InvalidOperationException("Укажите фамилию и имя.");
+            var person = new GuestPerson();
+            person.SetName(nameParts);
+            name = person.Name;
+        }
         name = ValidateName(name); var found = await Resolve(code); var created = false;
         await placements.GuestTransaction(found.Id, async () =>
         {
@@ -259,7 +269,9 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                 if (!consent) throw new InvalidOperationException("Необходимо согласие на обработку персональных данных.");
                 guest.ConsentAcceptedAt = DateTimeOffset.UtcNow; guest.ConsentDocumentId = currentDocument;
             }
-            guest.Name = name; guest.Status = "invitation_accepted"; guest.InvitationResponseAt = DateTimeOffset.UtcNow;
+            if (nameParts is null) guest.Name = name;
+            else guest.Person.SetName(nameParts);
+            guest.Status = "invitation_accepted"; guest.InvitationResponseAt = DateTimeOffset.UtcNow;
             Audit(guest, "invitation_accepted", null, name, "Гость принял приглашение и дал согласие на обработку персональных данных");
             // Commit the complete downloadable bundle together with registration, before SMTP.
             foreach (var member in await Bundle(guest)) await Ticket(member, null, ct);
@@ -314,7 +326,7 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                 var bundle = await Bundle(owner);
                 var files = new List<MailFile>();
                 foreach (var guest in bundle.Where(x => x.TicketSentAt is null))
-                    files.Add(new($"invitation-{guest.Id}.pdf", "application/pdf", await Ticket(guest, null, ct)));
+                    files.Add(new(InvitationFileName.Create(owner.Event!.Name, guest.Name), "application/pdf", await Ticket(guest, null, ct)));
                 if (files.Count > 0)
                 {
                     var pendingIds = bundle.Where(x => x.TicketSentAt is null).Select(x => x.Id).ToList();

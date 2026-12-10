@@ -162,8 +162,8 @@ export const TagsPage: React.FC = () => {
 
     {isModalOpen && (
       <Modal
-        title={editingTag ? "Редактировать метку" : "Создать метку"}
-        description="Укажите название метки (до 50 символов)."
+        title={editingTag ? "Редактирование метки" : "Добавление метки"}
+        className="entity-form-modal"
         onClose={closeModal}
       >
         {error && <div className="alert alert-error">{error}</div>}

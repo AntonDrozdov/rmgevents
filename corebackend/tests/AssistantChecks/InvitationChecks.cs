@@ -88,6 +88,12 @@ public static class InvitationChecks
         var code = Code("main@example.test"); var ownCode = Code("companion@example.test");
         check(code.Length == 64 && code != ownCode && main.InvitationTokenHash != code && main.InvitationTokenHash?.Length == 64,
             "each email guest receives a distinct random code and only its hash is stored");
+        var repeatInvitation = await service.SendAsync(1, 1, Selection(main.Id));
+        check(repeatInvitation.SentCount == 1 && repeatInvitation.Errors.Count == 0
+            && noEmail.DeliveryOwnerGuestId == main.Id && noEmail.Status == "invited",
+            "resending an invited guest letter preserves their existing email-less companion delivery links");
+        await Denied(() => service.GetPageAsync(code), "resending an invited letter invalidates the previous personal link");
+        code = Code("main@example.test");
         var page = await service.GetPageAsync(code);
         check(page.Status == "invited" && main.Status == "invited", "reading invitation page never changes the guest response");
         await Denied(() => service.GetPageAsync("broken"), "malformed invitation code is rejected");

@@ -26,6 +26,20 @@ const formatCreatedAt = (value?: string) => {
   return new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium" }).format(new Date(value));
 };
 
+const SettingsIcon = () => (
+  <svg className="dashboard-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 9 19.37a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.63 15a1.7 1.7 0 0 0-1.55-1.03H3v-4h.08A1.7 1.7 0 0 0 4.63 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.63a1.7 1.7 0 0 0 1.03-1.55V3h4v.08A1.7 1.7 0 0 0 15 4.63a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.37 9a1.7 1.7 0 0 0 1.55 1.03H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z" />
+  </svg>
+);
+
+const CreateEventIcon = () => (
+  <svg className="dashboard-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <rect x="3" y="5" width="18" height="16" rx="2" />
+    <path d="M8 3v4M16 3v4M3 10h18M12 14v4M10 16h4" />
+  </svg>
+);
+
 export const DashboardPage: React.FC = () => {
   const { addEvent, currentUser, events, selectEvent } = useAuth();
   const navigate = useNavigate();
@@ -195,9 +209,23 @@ export const DashboardPage: React.FC = () => {
 
       {canCreateEvent && (
         <div className="dashboard-create-row">
-          <button className="secondary-button" onClick={() => setIsSettingsOpen(true)}>Общие настройки</button>
-          <button className="primary-button create-action-button dashboard-create-button" onClick={() => setIsCreateModalOpen(true)}>
-            Создать мероприятие
+          <button
+            className="secondary-button dashboard-action-button dashboard-settings-button"
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            title="Общие настройки"
+          >
+            <SettingsIcon />
+            <span className="dashboard-action-label">Общие настройки</span>
+          </button>
+          <button
+            className="primary-button create-action-button dashboard-action-button dashboard-create-button"
+            type="button"
+            onClick={() => setIsCreateModalOpen(true)}
+            title="Создать мероприятие"
+          >
+            <CreateEventIcon />
+            <span className="dashboard-action-label">Создать мероприятие</span>
           </button>
         </div>
       )}
@@ -214,7 +242,6 @@ export const DashboardPage: React.FC = () => {
           <section className="events-section" aria-label="Активные мероприятия">
             <div className="events-section-heading">
               <h2>Активные мероприятия</h2>
-              <span className="badge">{activeEvents.length}</span>
             </div>
             {activeEvents.length > 0 ? (
               <div className="events-grid">
@@ -245,7 +272,6 @@ export const DashboardPage: React.FC = () => {
       {isCreateModalOpen && (
         <Modal
           title="Создать мероприятие"
-          description="Укажите название и дату. После создания откроется вкладка гостей."
           onClose={closeCreateModal}
           className="employee-form-modal"
         >

@@ -4,6 +4,7 @@ import { useParams } from "react-router-dom";
 import { apiClient } from "../services/apiClient";
 import { useAuth } from "../contexts/AuthContext";
 import { Modal } from "../components/Modal";
+import { TemplateSelectionConfirmation } from "../components/TemplateSelectionConfirmation";
 import { TicketTemplatesPage } from "./TicketTemplatesPage";
 import type { InvitationTemplate, InvitationTemplateInput } from "../types/invitations";
 
@@ -15,6 +16,7 @@ const InvitationTemplatesPanel: React.FC<{ kind: "email" | "page" }> = ({ kind }
   const { eventId = "" } = useParams();
   const { currentEvent } = useAuth();
   const [items, setItems] = useState<InvitationTemplate[]>([]);
+  const [pendingTemplate, setPendingTemplate] = useState<InvitationTemplate | null>(null);
   const [form, setForm] = useState(initial(kind));
   const [editing, setEditing] = useState<number | undefined>();
   const [open, setOpen] = useState(false);
@@ -40,15 +42,52 @@ const InvitationTemplatesPanel: React.FC<{ kind: "email" | "page" }> = ({ kind }
     </div></div>;
   return <section><div className="section-heading"><h2>{labels[kind]}</h2><button type="button" className="primary-button" disabled={busy || currentEvent?.isArchived} onClick={() => edit()}>Создать шаблон</button></div>
     {error && !open && <div className="alert alert-error">{error}</div>}
-    <div className="ticket-template-grid">{items.map((item) => <article className={`ticket-template-card${item.isDefault ? " active" : ""}`} key={item.id}>{preview(item)}<strong>{item.name}</strong><small>{item.isDefault ? "По умолчанию" : ""}</small><div className="invitation-template-actions"><button className="secondary-button" disabled={busy || currentEvent?.isArchived} onClick={() => edit(item)}>Изменить</button>{!item.isDefault && <button className="secondary-button" disabled={busy || currentEvent?.isArchived} onClick={() => void action(() => apiClient.setInvitationTemplateDefault(eventId, item.id))}>По умолчанию</button>}<button className="danger-button" disabled={busy || currentEvent?.isArchived} onClick={() => void action(() => apiClient.deleteInvitationTemplate(eventId, item.id))}>Удалить</button></div></article>)}</div>
+    <div className="ticket-template-grid">{items.map((item) => <article
+      className={`ticket-template-card${item.isDefault ? " active" : ""}`}
+      key={item.id}
+      onClick={() => {
+        if (!busy && !currentEvent?.isArchived && !item.isDefault)
+          setPendingTemplate(item);
+      }}
+    >
+      <button type="button" className="template-card-select" aria-pressed={item.isDefault}
+        aria-label={`Выбрать шаблон «${item.name}»`} disabled={busy || currentEvent?.isArchived}>
+        {preview(item)}
+        <strong>{item.name}{item.isDefault && <span className="template-selected-check" aria-hidden="true">✓</span>}</strong>
+      </button>
+      <div className="invitation-template-actions" onClick={event => event.stopPropagation()}>
+        <button className="secondary-button" disabled={busy || currentEvent?.isArchived} onClick={() => edit(item)}>Изменить</button>
+        <button className="danger-button" disabled={busy || currentEvent?.isArchived} onClick={() => void action(() => apiClient.deleteInvitationTemplate(eventId, item.id))}>Удалить</button>
+      </div>
+    </article>)}</div>
     {!items.length && <p className="empty-state">Создайте первый шаблон.</p>}
-    {open && <Modal title={`${editing ? "Изменить" : "Создать"} — ${labels[kind]}`} onClose={() => { if (!busy) setOpen(false); }}>{error && <div className="alert alert-error">{error}</div>}<form className="form" onSubmit={save}>
+    {pendingTemplate && <TemplateSelectionConfirmation name={pendingTemplate.name}
+      onClose={() => setPendingTemplate(null)}
+      onConfirm={async () => {
+        await apiClient.setInvitationTemplateDefault(eventId, pendingTemplate.id);
+        await load();
+      }} />}
+    {open && <Modal className="template-editor-modal" title={`${editing ? "Редактирование шаблона" : "Добавление шаблона"} — ${labels[kind]}`} onClose={() => { if (!busy) setOpen(false); }}>{error && <div className="alert alert-error">{error}</div>}<form className="form template-editor-form" onSubmit={save}><div className="template-editor-settings">
       <label className="field"><span>Название *</span><input required maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
       <label className="field"><span>Подложка PNG/JPEG, до 3 МБ</span><input type="file" accept="image/png,image/jpeg" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
       {(file || form.backgroundImageId) && <button type="button" className="secondary-button" onClick={() => { setFile(null); setForm({ ...form, backgroundImageId: null }); }}>Убрать подложку</button>}
       <label className="field"><span>Текст *</span><textarea required maxLength={4000} rows={4} value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} /><small>{"{eventName}"} заменяется названием мероприятия.</small></label>
-      <div className="ticket-coordinates"><label className="field"><span>Цвет текста</span><input type="color" value={form.textColor} onChange={(e) => setForm({ ...form, textColor: e.target.value })} /></label><label className="field"><span>Размер текста, px</span><input type="number" required min={12} max={72} value={form.fontSize} onChange={(e) => setForm({ ...form, fontSize: Number(e.target.value) })} /></label></div>
-      {preview(form, previewUrl)}<div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => setOpen(false)}>Отмена</button><button className="primary-button" disabled={busy}>{busy ? "Сохраняем…" : "Сохранить"}</button></div>
+      <div className="template-text-settings">
+        <div className="field category-color-field">
+          <label htmlFor="template-text-color">Цвет текста</label>
+          <div className="category-color-picker-row">
+            <input id="template-text-color" className="category-color-input" type="color" value={form.textColor}
+              onChange={event => setForm({ ...form, textColor: event.target.value })} />
+            <span className="category-color-value">{form.textColor.toUpperCase()}</span>
+          </div>
+        </div>
+        <label className="field">
+          <span>Размер, px</span>
+          <input type="number" required min={12} max={72} value={form.fontSize}
+            onChange={event => setForm({ ...form, fontSize: Number(event.target.value) })} />
+        </label>
+      </div>
+      </div><div className="template-editor-preview">{preview(form, previewUrl)}</div><div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => setOpen(false)}>Отмена</button><button className="primary-button" disabled={busy}>{busy ? "Сохраняем…" : "Сохранить"}</button></div>
     </form></Modal>}
   </section>;
 };

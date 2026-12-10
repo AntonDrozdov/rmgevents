@@ -43,6 +43,8 @@ public static class GuestStorageMigrationChecks
             var companion = await db.Guests.SingleAsync(x => x.Id == 12);
             check(main.PublicId == Guid.Parse("00000000-0000-0000-0000-000000000011") && main.Name == "Migration main" && main.Email == "migration@example.test" && main.Phone == "+70000000001",
                 "upgrading populated legacy storage preserves real participation IDs, QR identifiers and personal data");
+            check(main.Person.Surname == "Migration" && main.Person.FirstName == "main" && main.Person.Patronymic == "",
+                "guest name parts are populated for existing people without changing their full names");
             check(main.Status == "invitation_accepted" && main.ManagerApproved && main.InvitationTokenHash == new string('A', 64) && main.InvitationSentAt.HasValue && main.InvitationResponseAt.HasValue && main.TicketSentAt.HasValue && main.InvitationEmail == main.Email
                 && main.InvitationPageSnapshot == "{}" && main.InvitationTicketSnapshot == "{}",
                 "upgrading legacy storage preserves issued invitation hashes, recipient snapshots and registration state");

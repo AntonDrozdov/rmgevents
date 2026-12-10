@@ -13,12 +13,13 @@ public interface IUserService
         string? tel,
         long roleId,
         long groupId,
-        long? organizationEmployeeId);
+        long? organizationEmployeeId,
+        long? existingLoginId = null);
     Task<Entities.User?> GetUserAsync(long userId);
     Task<Entities.User?> GetUserInEventAsync(long userId, long eventId);
     Task<Entities.User?> GetUserByLoginAndEventAsync(long loginId, long eventId);
     Task<List<Entities.User>> GetUsersByEventAsync(long eventId);
-    Task<List<Entities.User>> SearchUsersForEventAsync(
+    Task<List<(Entities.User User, bool AlreadyInEvent)>> SearchUsersForEventAsync(
         long eventId,
         string? login,
         string? surname,

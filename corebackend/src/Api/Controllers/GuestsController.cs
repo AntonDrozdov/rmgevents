@@ -68,7 +68,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             guest.DeletedByUserId,
             FormatUserName(guest.DeletedByUser),
             guest.ParentGuest?.Status,
-            guest.ManagerApproved || guest.Status is "approved" or "invited", guest.PersonId);
+            guest.ManagerApproved || guest.Status is "approved" or "invited", guest.PersonId,
+            guest.Person.Surname, guest.Person.FirstName, guest.Person.Patronymic);
 
     private static Application.Repositories.GuestSelection MapSelection(GuestBulkSelectionRequest request) => new(
         request.SelectAllMatching,
@@ -146,7 +147,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             if (parent == null || parent.EventId != eventId) return NotFound();
             var saved = await guestService.SaveCompanionsAsync(guestId, loginId,
                 (request.Companions ?? []).Select(item => (item.Id, item.Name, item.GroupId, item.CategoryId)).ToList(),
-                (request.Companions ?? []).Select(item => item.Email).ToList(), (request.Companions ?? []).Select(item => item.GuestId).ToList());
+                (request.Companions ?? []).Select(item => item.Email).ToList(), (request.Companions ?? []).Select(item => item.GuestId).ToList(),
+                (request.Companions ?? []).Select(item => item.NameParts).ToList(), (request.Companions ?? []).Select(item => item.Phone).ToList());
             return Ok(saved.Select(MapGuest).ToList());
         }
         catch (UnauthorizedAccessException ex) { return Forbid(ex.Message); }
@@ -188,7 +190,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
             var created = await guestService.CreateGuestWithCompanionsAsync(
                 eventId, loginId, request.Name, request.Email, request.Phone, request.GroupId, request.CategoryId,
                 request.TagIds ?? [], companions.Select(item => (item.Name, item.GroupId, item.CategoryId)).ToList(),
-                request.PlacementId, request.PlacementSeatNumber, companions.Select(item => item.Email).ToList(), request.GuestId, companions.Select(item => item.GuestId).ToList());
+                request.PlacementId, request.PlacementSeatNumber, companions.Select(item => item.Email).ToList(), request.GuestId, companions.Select(item => item.GuestId).ToList(),
+                request.NameParts, companions.Select(item => item.NameParts).ToList(), companions.Select(item => item.Phone).ToList());
             var response = new CreateGuestWithCompanionsResponse(
                 $"Создан гость «{created.Guest.Name}» и сопровождающих: {created.Companions.Count}.",
                 MapGuest(created.Guest), created.Companions.Select(MapGuest).ToList());
@@ -216,7 +219,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
                 request.Phone,
                 request.GroupId,
                 request.CategoryId,
-                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber, personId: request.GuestId);
+                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber, personId: request.GuestId, nameParts: request.NameParts);
             
             return Created(
                 $"/guests/{guest.Id}",
@@ -354,7 +357,7 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
                 request.Phone,
                 request.GroupId,
                 request.CategoryId,
-                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber);
+                request.TagIds ?? [], request.PlacementId, request.PlacementSeatNumber, request.NameParts);
 
             var guest = await guestService.GetGuestAsync(guestId);
             return guest == null ? NotFound() : Ok(MapGuest(guest));

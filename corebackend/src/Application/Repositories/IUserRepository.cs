@@ -6,7 +6,7 @@ public interface IUserRepository
     Task<List<Entities.User>> GetByLoginIdAsync(long loginId);
     Task<Entities.User?> GetByLoginAndEventAsync(long loginId, long eventId);
     Task<List<Entities.User>> GetByEventIdAsync(long eventId);
-    Task<List<Entities.User>> SearchForEventAsync(
+    Task<List<(Entities.User User, bool AlreadyInEvent)>> SearchForEventAsync(
         long eventId,
         string? login,
         string? surname,

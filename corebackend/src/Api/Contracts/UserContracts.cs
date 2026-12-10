@@ -22,6 +22,7 @@ public sealed record UserDto(
 
 public sealed record UserSearchResultDto(
     long Id,
+    long LoginId,
     string Login,
     string Name,
     string Surname,
@@ -30,7 +31,8 @@ public sealed record UserSearchResultDto(
     string? Tel,
     string? EventName,
     string? RoleName,
-    string? GroupName);
+    string? GroupName,
+    bool AlreadyInEvent);
 
 public sealed record CreateUserRequest(
     string Login,
@@ -41,7 +43,8 @@ public sealed record CreateUserRequest(
     string? Tel,
     long RoleId,
     long GroupId,
-    long? OrganizationEmployeeId);
+    long? OrganizationEmployeeId,
+    long? ExistingLoginId = null);
 
 public sealed record UpdateUserRequest(
     string Login,

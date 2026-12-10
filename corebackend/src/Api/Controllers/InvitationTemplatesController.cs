@@ -72,6 +72,14 @@ public sealed class InvitationTemplatesController(ApplicationDbContext db, Place
 [ApiController, Authorize(Policy = "CanCreateEvent"), Route("api/settings/consent-document")]
 public sealed class ConsentDocumentsController(ApplicationDbContext db) : ControllerBase
 {
+    [HttpGet("{id:long}/download")]
+    public async Task<IActionResult> Download(long id)
+    {
+        var document = await db.ConsentDocuments.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == id && item.EventId == null);
+        return document is null ? NotFound() : File(document.Data, "application/pdf", document.FileName);
+    }
+
     [HttpGet] public async Task<IActionResult> Current() => Ok(await db.ConsentDocuments.AsNoTracking().Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => new { x.Id, x.FileName, x.CreatedAt }).FirstOrDefaultAsync());
     [HttpPost, RequestSizeLimit(11 * 1024 * 1024)]
     public async Task<IActionResult> Upload([FromForm] IFormFile file)

@@ -70,17 +70,19 @@ public sealed class UsersController(
         var users = await userService.SearchUsersForEventAsync(
             eventId, login, surname, name, email);
 
-        return Ok(users.Select(user => new UserSearchResultDto(
-            user.Id,
-            user.Login?.LoginValue ?? string.Empty,
-            user.Name,
-            user.Surname,
-            user.AdditionalName,
-            user.Email,
-            user.Tel,
-            user.Event?.Name,
-            user.Role?.Name,
-            user.Group?.Name)).ToList());
+        return Ok(users.Select(result => new UserSearchResultDto(
+            result.User.Id,
+            result.User.LoginId,
+            result.User.Login?.LoginValue ?? string.Empty,
+            result.User.Name,
+            result.User.Surname,
+            result.User.AdditionalName,
+            result.User.Email,
+            result.User.Tel,
+            result.User.Event?.Name,
+            result.User.Role?.Name,
+            result.User.Group?.Name,
+            result.AlreadyInEvent)).ToList());
     }
     
     [Authorize(Policy = "CanCreateUser")]
@@ -104,7 +106,8 @@ public sealed class UsersController(
                 request.Tel,
                 request.RoleId,
                 request.GroupId,
-                request.OrganizationEmployeeId);
+                request.OrganizationEmployeeId,
+                request.ExistingLoginId);
             
             return Created(
                 $"/users/{user.Id}",

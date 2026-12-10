@@ -67,7 +67,7 @@ public sealed class UserRepository(ApplicationDbContext db) : IUserRepository
             .ToListAsync();
     }
 
-    public async Task<List<Application.Entities.User>> SearchForEventAsync(
+    public async Task<List<(Application.Entities.User User, bool AlreadyInEvent)>> SearchForEventAsync(
         long eventId,
         string? login,
         string? surname,
@@ -77,7 +77,6 @@ public sealed class UserRepository(ApplicationDbContext db) : IUserRepository
     {
         var query = db.Users
             .AsNoTracking()
-            .Where(user => user.EventId != eventId)
             .Include(user => user.Login)
             .Include(user => user.Event)
             .Include(user => user.Role)
@@ -105,6 +104,15 @@ public sealed class UserRepository(ApplicationDbContext db) : IUserRepository
             .Take(limit * 5)
             .ToListAsync();
 
+        var candidateLoginIds = candidates.Select(user => user.LoginId).Distinct().ToList();
+        var currentEventLoginIds = candidateLoginIds.Count == 0
+            ? []
+            : await db.Users
+                .AsNoTracking()
+                .Where(user => user.EventId == eventId && candidateLoginIds.Contains(user.LoginId))
+                .Select(user => user.LoginId)
+                .ToHashSetAsync();
+
         static int MatchScore(string? value, string? searchValue)
         {
             if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(searchValue))
@@ -125,15 +133,12 @@ public sealed class UserRepository(ApplicationDbContext db) : IUserRepository
                     + MatchScore(user.Name, name)
                     + MatchScore(user.Email, email)
             })
-            .GroupBy(item => item.User.LoginId)
-            .Select(group => group
-                .OrderByDescending(item => item.Score)
-                .ThenByDescending(item => item.User.CreatedAt)
-                .First())
             .OrderByDescending(item => item.Score)
             .ThenByDescending(item => item.User.CreatedAt)
             .Take(limit)
-            .Select(item => item.User)
+            .Select(item => (
+                item.User,
+                AlreadyInEvent: currentEventLoginIds.Contains(item.User.LoginId)))
             .ToList();
     }
     

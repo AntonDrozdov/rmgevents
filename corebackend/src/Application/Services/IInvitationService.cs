@@ -17,7 +17,7 @@ public sealed record TicketStyle(long Id, long BackgroundImageId, int QrX, int Q
 public sealed record InvitationRow(long Id, string Name, string? Email, long? ParentGuestId, string Delivery, string? Error);
 public sealed record InvitationPreview(List<InvitationRow> Guests, int EmailCount, int CompanionCount);
 public sealed record InvitationSendResult(int SentCount, int CompanionCount, List<string> Errors);
-public sealed record InvitationPage(string EventName, string Name, string Status, InvitationTemplate Template, long ConsentDocumentId, bool TicketSent, List<InvitationTicket> Tickets, bool ConsentRequired = true);
+public sealed record InvitationPage(string EventName, string Name, string Status, InvitationTemplate Template, long ConsentDocumentId, bool TicketSent, List<InvitationTicket> Tickets, bool ConsentRequired = true, string? Surname = null, string? FirstName = null, string? Patronymic = null);
 public sealed record InvitationTicket(long GuestId, string Name);
 public sealed record InvitationResponse(bool Registered, bool TicketSent, string? DeliveryError, List<InvitationTicket> Tickets);
 public interface IInvitationService
@@ -25,7 +25,7 @@ public interface IInvitationService
     Task<InvitationPreview> PreviewAsync(long eventId, long loginId, GuestSelection selection);
     Task<InvitationSendResult> SendAsync(long eventId, long loginId, GuestSelection selection, CancellationToken ct = default);
     Task<InvitationPage> GetPageAsync(string code);
-    Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null);
+    Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null, GuestNameParts? nameParts = null);
     Task DeclineAsync(string code);
     Task<InvitationResponse> RetryTicketsAsync(string code, CancellationToken ct = default);
     Task<byte[]> GetPublicTicketAsync(string code, long guestId, CancellationToken ct = default);

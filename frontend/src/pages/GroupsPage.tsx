@@ -723,6 +723,7 @@ export const GroupsPage = () => {
   const [similarUsers, setSimilarUsers] = useState<UserSearchResultDto[]>([]);
   const [similarUsersLoading, setSimilarUsersLoading] = useState(false);
   const [similarUsersError, setSimilarUsersError] = useState<string | null>(null);
+  const [selectedSimilarUser, setSelectedSimilarUser] = useState<UserSearchResultDto | null>(null);
   const [groupUsers, setGroupUsers] = useState<UserDto[]>([]);
   const [groupUsersLoading, setGroupUsersLoading] = useState(false);
   const [groupUsersError, setGroupUsersError] = useState<string | null>(null);
@@ -973,6 +974,13 @@ export const GroupsPage = () => {
   useEffect(() => {
     if (!editingGroup || activeEditTab !== "create-user") return;
 
+    if (selectedSimilarUser) {
+      setSimilarUsers([]);
+      setSimilarUsersLoading(false);
+      setSimilarUsersError(null);
+      return;
+    }
+
     const searchValue = {
       login: employeeFormData.login.trim(),
       surname: employeeFormData.surname.trim(),
@@ -1016,6 +1024,7 @@ export const GroupsPage = () => {
     employeeFormData.name,
     employeeFormData.surname,
     eventId,
+    selectedSimilarUser,
   ]);
 
   const clearGroupDragState = () => {
@@ -1299,6 +1308,7 @@ export const GroupsPage = () => {
   };
 
   const useOrganizationEmployee = (employee: OrganizationEmployeeTreeItemDto) => {
+    setSelectedSimilarUser(null);
     setSelectedOrganizationEmployeeId(employee.id);
     setSelectedOrganizationEmployeePosition(employee.position);
     setEmployeeFormData((current) => {
@@ -1322,6 +1332,7 @@ export const GroupsPage = () => {
     setSelectedOrganizationEmployeeId(null);
     setSelectedOrganizationEmployeePosition(null);
     setEmployeeLoginManuallyEdited(true);
+    setSelectedSimilarUser(user);
     setEmployeeFormData((current) => ({
       ...current,
       login: user.login,
@@ -1333,6 +1344,10 @@ export const GroupsPage = () => {
       roleId: String(role?.id ?? current.roleId),
       groupId: editingGroup ? String(editingGroup.group.id) : current.groupId,
     }));
+  };
+
+  const clearSimilarUser = () => {
+    setSelectedSimilarUser(null);
   };
 
   const createEmployeeInEditingGroup = async () => {
@@ -1359,12 +1374,14 @@ export const GroupsPage = () => {
         roleId: Number(employeeFormData.roleId),
         groupId: editingGroup.group.id,
         organizationEmployeeId: selectedOrganizationEmployeeId ?? undefined,
+        existingLoginId: selectedSimilarUser?.loginId,
       });
 
       setEmployeeFormData(emptyEmployeeForm(String(editingGroup.group.id), employeeFormData.roleId));
       setEmployeeLoginManuallyEdited(false);
       setSelectedOrganizationEmployeeId(null);
       setSelectedOrganizationEmployeePosition(null);
+      setSelectedSimilarUser(null);
       setSimilarUsers([]);
       setActiveEditTab("users");
       setGroupUsers(await apiClient.getUsers(eventId));
@@ -1487,6 +1504,7 @@ export const GroupsPage = () => {
     setEmployeeLoginManuallyEdited(false);
     setSelectedOrganizationEmployeeId(null);
     setSelectedOrganizationEmployeePosition(null);
+    setSelectedSimilarUser(null);
     setSimilarUsers([]);
     setSimilarUsersError(null);
     setGroupUsers([]);
@@ -1507,6 +1525,7 @@ export const GroupsPage = () => {
     setEmployeeLoginManuallyEdited(false);
     setSelectedOrganizationEmployeeId(null);
     setSelectedOrganizationEmployeePosition(null);
+    setSelectedSimilarUser(null);
     setSimilarUsers([]);
     setSimilarUsersError(null);
     setGroupUsers([]);
@@ -2585,18 +2604,32 @@ export const GroupsPage = () => {
                     }}
                   >
                     <div className="employee-form-fields">
-                      <label className="field">
-                        <span>Фамилия *</span>
-                        <input value={employeeFormData.surname} onChange={(event) => setEmployeeFormData({ ...employeeFormData, surname: event.target.value })} disabled={saving} required />
-                      </label>
-                      <label className="field">
-                        <span>Имя *</span>
-                        <input value={employeeFormData.name} onChange={(event) => setEmployeeFormData({ ...employeeFormData, name: event.target.value })} disabled={saving} required />
-                      </label>
-                      <label className="field">
-                        <span>Отчество</span>
-                        <input value={employeeFormData.additionalName} onChange={(event) => setEmployeeFormData({ ...employeeFormData, additionalName: event.target.value })} disabled={saving} />
-                      </label>
+                      <div className="employee-identity-fields">
+                        <div className="employee-identity-header">
+                          <strong title={selectedSimilarUser ? [selectedSimilarUser.surname, selectedSimilarUser.name, selectedSimilarUser.additionalName].filter(Boolean).join(" ") : undefined}>
+                            {selectedSimilarUser
+                              ? `Выбран: ${[selectedSimilarUser.surname, selectedSimilarUser.name, selectedSimilarUser.additionalName].filter(Boolean).join(" ")}`
+                              : "ФИО"}
+                          </strong>
+                          {selectedSimilarUser && (
+                            <button type="button" className="guest-identity-cancel" disabled={saving} onClick={clearSimilarUser}>
+                              <span aria-hidden="true">×</span> Отменить выбор
+                            </button>
+                          )}
+                        </div>
+                        <label className="field employee-create-name-field">
+                          <span>Фамилия *</span>
+                          <input value={employeeFormData.surname} onChange={(event) => setEmployeeFormData({ ...employeeFormData, surname: event.target.value })} disabled={saving || !!selectedSimilarUser} required />
+                        </label>
+                        <label className="field employee-create-name-field">
+                          <span>Имя *</span>
+                          <input value={employeeFormData.name} onChange={(event) => setEmployeeFormData({ ...employeeFormData, name: event.target.value })} disabled={saving || !!selectedSimilarUser} required />
+                        </label>
+                        <label className="field employee-create-name-field">
+                          <span>Отчество</span>
+                          <input value={employeeFormData.additionalName} onChange={(event) => setEmployeeFormData({ ...employeeFormData, additionalName: event.target.value })} disabled={saving || !!selectedSimilarUser} />
+                        </label>
+                      </div>
                       <label className="field">
                         <span>Email *</span>
                         <input
@@ -2622,7 +2655,7 @@ export const GroupsPage = () => {
                             setEmployeeLoginManuallyEdited(true);
                             setEmployeeFormData({ ...employeeFormData, login: event.target.value });
                           }}
-                          disabled={saving}
+                          disabled={saving || !!selectedSimilarUser}
                           required
                         />
                       </label>
@@ -2664,11 +2697,12 @@ export const GroupsPage = () => {
 
                   </form>
                 </div>
-                <div className="similar-employees" aria-live="polite">
+                <section className="similar-employees-section" aria-live="polite">
                   <div className="similar-employees-heading">
                     <strong>Похожие сотрудники</strong>
                     {similarUsersLoading && <span>Ищем...</span>}
                   </div>
+                  <div className="similar-employees">
                   {similarUsersError ? (
                     <div className="similar-employees-message error-text">{similarUsersError}</div>
                   ) : similarUsers.length > 0 ? (
@@ -2694,14 +2728,18 @@ export const GroupsPage = () => {
                             <span>{user.roleName || "—"}</span>
                             <span>{user.groupName || "—"}</span>
                           </div>
-                          <button
-                            className="secondary-button similar-employee-use"
-                            type="button"
-                            onClick={() => useSimilarUser(user)}
-                            disabled={saving || referencesLoading}
-                          >
-                            Использовать
-                          </button>
+                          {user.alreadyInEvent ? (
+                            <span className="similar-employee-existing">Уже в мероприятии</span>
+                          ) : (
+                            <button
+                              className="secondary-button similar-employee-use"
+                              type="button"
+                              onClick={() => useSimilarUser(user)}
+                              disabled={saving || referencesLoading}
+                            >
+                              Использовать
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -2712,7 +2750,8 @@ export const GroupsPage = () => {
                         : "Введите не менее двух символов в логине, фамилии, имени или email."}
                     </div>
                   )}
-                </div>
+                  </div>
+                </section>
                 <div className="modal-actions">
                   <button className="secondary-button" type="button" disabled={saving} onClick={closeEditModal}>
                     Закрыть

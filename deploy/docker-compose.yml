@@ -5,13 +5,13 @@ services:
     image: rmgevents-corebackend:${APP_VERSION:?Set APP_VERSION in deploy/.env}
     container_name: rmgevents-corebackend
     env_file:
-      - path: ./.env.ai
+      - path: ../env/.env.ai
         required: false
-      - path: ./.env.smtp
+      - path: ../env/.env.smtp
         required: false
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=rmgevents;Username=postgres;Password=Tgbyhn123
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=rmgevents;Username=postgres;Password=_UU02cocs
       Jwt__Key: local-development-key-change-in-production-2026
       Jwt__Issuer: EA
       Jwt__Audience: EA.Admin

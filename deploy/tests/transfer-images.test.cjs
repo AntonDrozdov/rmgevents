@@ -21,16 +21,29 @@ if (mode === 'docker') {
   assert.equal(args.length, 2);
   assert.equal(args[0], 'root@45.12.237.102');
   assert(!args[1].includes('!IMAGES!'));
-  assert(args[1].includes('chmod 600 $work/.env.smtp'));
-  assert(args[1].includes('if [ -f $work/.env.smtp ]'));
+  assert(args[1].includes('chmod 600 $work/env/.env.smtp'));
+  assert(args[1].includes('if [ -f $work/env/.env.smtp ]'));
+  const validation = args[1].indexOf('docker compose --env-file .env -f docker-compose.yml config --images');
+  const cleanup = args[1].indexOf('find /opt/rmgevents/deploy -mindepth 1');
+  assert(validation >= 0 && cleanup > validation);
+  assert(args[1].includes('test $(readlink -f /opt/rmgevents) = /opt/rmgevents'));
+  assert(args[1].includes('if test -L /opt/rmgevents/env; then exit 1; fi'));
+  assert(args[1].includes('if test -L /opt/rmgevents/deploy; then exit 1; fi'));
+  assert(args[1].includes('-not -name docker-compose.yml -not -name .env -exec rm -rf -- {} +'));
+  assert(args[1].includes('-not -name .env.ai -not -name .env.smtp -exec rm -rf -- {} +'));
+  assert(args[1].includes('-not -name deploy -not -name env -not -path $work -exec rm -rf -- {} +'));
   const size = Number(args[1].match(/dd bs=1 count=(\d+)/)[1]);
   const received = fs.readFileSync(0);
   const config = received.subarray(0, size);
   assert.equal(config.length, size);
   const listed = cp.spawnSync('tar', ['-tf', '-'], { input: config });
   assert.equal(listed.status, 0, listed.stderr.toString());
-  assert.equal(listed.stdout.toString().includes('.env.ai'), process.env.TRANSFER_CHECK_AI === 'yes');
-  assert.equal(listed.stdout.toString().includes('.env.smtp'), process.env.TRANSFER_CHECK_SMTP === 'yes');
+  const expectedFiles = ['deploy/docker-compose.yml', 'deploy/.env'];
+  if (process.env.TRANSFER_CHECK_AI === 'yes') expectedFiles.push('env/.env.ai');
+  if (process.env.TRANSFER_CHECK_SMTP === 'yes') expectedFiles.push('env/.env.smtp');
+  assert.deepEqual(listed.stdout.toString().trim().split(/\r?\n/).sort(), expectedFiles.sort());
+  assert.equal(listed.stdout.toString().includes('env/.env.ai'), process.env.TRANSFER_CHECK_AI === 'yes');
+  assert.equal(listed.stdout.toString().includes('env/.env.smtp'), process.env.TRANSFER_CHECK_SMTP === 'yes');
   fs.appendFileSync(path.join(process.env.TRANSFER_CHECK_DIR, 'ssh-ran'), 'once\n');
   if (process.env.TRANSFER_CHECK_FAILURE === 'save') { assert.equal(received.subarray(size).length, 0); process.exit(1); }
   assert.deepEqual(received.subarray(size), payload);
@@ -42,13 +55,19 @@ if (mode === 'docker') {
     try {
       // CALL is only needed for the batch Docker test double at the non-pipeline inspect command.
       const script = fs.readFileSync(path.join(__dirname, '..', 'transfer-images.cmd'), 'utf8').replace(/^docker image inspect/gm, 'call docker image inspect');
-      fs.writeFileSync(path.join(dir, 'transfer-images.cmd'), script);
-      fs.writeFileSync(path.join(dir, '.env'), 'APP_VERSION=1.5.3\r\n');
-      fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services: {}\n');
-      if (ai === 'yes') fs.writeFileSync(path.join(dir, '.env.ai'), 'TEST_KEY=dummy\n');
-      if (smtp === 'yes') fs.writeFileSync(path.join(dir, '.env.smtp'), 'Smtp__Password=dummy\n');
+      const deployDir = path.join(dir, 'deploy');
+      const envDir = path.join(dir, 'env');
+      fs.mkdirSync(deployDir);
+      fs.mkdirSync(envDir);
+      fs.writeFileSync(path.join(deployDir, 'transfer-images.cmd'), script);
+      fs.writeFileSync(path.join(deployDir, '.env'), 'APP_VERSION=1.5.3\r\n');
+      fs.writeFileSync(path.join(deployDir, 'docker-compose.yml'), 'services: {}\n');
+      fs.writeFileSync(path.join(deployDir, 'email_settings.txt'), 'reference-only\n');
+      fs.writeFileSync(path.join(deployDir, '.env.smtp.example'), 'reference-only\n');
+      if (ai === 'yes') fs.writeFileSync(path.join(envDir, '.env.ai'), 'TEST_KEY=dummy\n');
+      if (smtp === 'yes') fs.writeFileSync(path.join(envDir, '.env.smtp'), 'Smtp__Password=dummy\n');
       for (const command of ['docker', 'ssh']) fs.writeFileSync(path.join(dir, command + '.cmd'), `@"${process.execPath}" "${__filename}" ${command} %*\r\n`);
-      const result = cp.spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/c', 'transfer-images.cmd'], {
+      const result = cp.spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/c', 'deploy\\transfer-images.cmd'], {
         cwd: dir, input: '\r\n', timeout: 30000,
         env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, TRANSFER_CHECK_DIR: dir, TRANSFER_CHECK_AI: ai, TRANSFER_CHECK_SMTP: smtp, TRANSFER_CHECK_FAILURE: failure },
       });

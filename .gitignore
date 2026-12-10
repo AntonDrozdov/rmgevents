@@ -56,7 +56,7 @@ logs/
 .env.*.local
 .vscode-server/
 deploy/releases/
-deploy/.env.ai
-deploy/.env.smtp
+env/.env.ai
+env/.env.smtp
 deploy/email_settings.txt
 /.local-backups/

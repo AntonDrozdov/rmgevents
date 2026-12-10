@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Application.Entities;
 
 namespace Api.Contracts;
 
@@ -33,7 +34,8 @@ public sealed record GuestDto(
     string? DeletedByName,
     string? ParentGuestStatus = null,
     bool ManagerApproved = false,
-    long GuestId = 0);
+    long GuestId = 0,
+    string Surname = "", string FirstName = "", string Patronymic = "");
 
 public sealed record PublicGuestDto(
     string Name,
@@ -88,13 +90,14 @@ public sealed record CreateGuestRequest(
     List<long>? TagIds,
     long? PlacementId = null,
     int? PlacementSeatNumber = null,
-    long? GuestId = null);
+    long? GuestId = null,
+    GuestNameParts? NameParts = null);
 
 public sealed record CreateGuestCompanionRequest(
     string Name,
     long GroupId,
     [Required] long? CategoryId,
-    string? Email = null, long? GuestId = null);
+    string? Email = null, long? GuestId = null, GuestNameParts? NameParts = null, string? Phone = null);
 
 public sealed record CreateGuestWithCompanionsRequest(
     string Name,
@@ -106,7 +109,8 @@ public sealed record CreateGuestWithCompanionsRequest(
     List<CreateGuestCompanionRequest>? Companions,
     long? PlacementId = null,
     int? PlacementSeatNumber = null,
-    long? GuestId = null);
+    long? GuestId = null,
+    GuestNameParts? NameParts = null);
 
 public sealed record CreateGuestWithCompanionsResponse(
     string Message,
@@ -118,7 +122,7 @@ public sealed record CompanionInput(
     string Name,
     long GroupId,
     [Required] long? CategoryId,
-    string? Email = null, long? GuestId = null);
+    string? Email = null, long? GuestId = null, GuestNameParts? NameParts = null, string? Phone = null);
 
 public sealed record SaveCompanionsRequest(List<CompanionInput> Companions);
 
@@ -134,7 +138,8 @@ public sealed record UpdateGuestRequest(
     [Required] long? CategoryId,
     List<long>? TagIds,
     long? PlacementId = null,
-    int? PlacementSeatNumber = null);
+    int? PlacementSeatNumber = null,
+    GuestNameParts? NameParts = null);
 
 public sealed record GuestBulkSelectionRequest(
     bool SelectAllMatching,

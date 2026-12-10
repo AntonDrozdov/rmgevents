@@ -407,15 +407,20 @@ class ApiClient {
   async getConsentDocument(): Promise<ConsentDocument | null> {
     return (await this.client.get(`/settings/consent-document`)).data || null;
   }
-  async searchGuestDirectory(eventId: string, query: string): Promise<import("../components/GuestDirectoryPicker").DirectoryGuest[]> {
-    return (await this.client.get(`/events/${eventId}/guest-directory`, { params: { query } })).data;
+  async searchGuestDirectory(eventId: string, params: import("../types").GuestIdentity, signal: AbortSignal): Promise<import("../types").DirectoryGuest[]> {
+    return (await this.client.get(`/events/${eventId}/guest-directory`, { params, signal })).data;
   }
   async getGuestMailAttempts(eventId: string, guestId: number): Promise<import("../types/invitations").GuestMailAttempt[]> {
     return (await this.client.get(`/events/${eventId}/guests/${guestId}/mail-attempts`)).data;
   }
   async uploadConsentDocument(file: File): Promise<ConsentDocument> {
     const form = new FormData(); form.append("file", file);
-    return (await this.client.post(`/settings/consent-document`, form)).data;
+    return (await this.client.post(`/settings/consent-document`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    })).data;
+  }
+  async downloadConsentDocument(id: number): Promise<Blob> {
+    return (await this.client.get(`/settings/consent-document/${id}/download`, { responseType: "blob" })).data;
   }
   async previewInvitations(eventId: string, selection: GuestBulkSelectionRequest): Promise<InvitationPreview> {
     return (await this.client.post(`/events/${eventId}/guests/invitations/preview`, selection)).data;
@@ -429,8 +434,8 @@ class ApiClient {
   async getInvitationPage(code: string): Promise<InvitationPageData> {
     return (await this.client.get(`/public/invitations/${encodeURIComponent(code)}`)).data;
   }
-  async acceptInvitation(code: string, name: string, consent: boolean, consentDocumentId: number): Promise<InvitationResponse> {
-    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/accept`, { name, consent, consentDocumentId }, { timeout: 0 })).data;
+  async acceptInvitation(code: string, name: string, consent: boolean, consentDocumentId: number, nameParts?: import("../types").GuestNameParts): Promise<InvitationResponse> {
+    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/accept`, { name, consent, consentDocumentId, nameParts }, { timeout: 0 })).data;
   }
   async declineInvitation(code: string) { await this.client.post(`/public/invitations/${encodeURIComponent(code)}/decline`); }
   async retryInvitationTickets(code: string): Promise<InvitationResponse> {

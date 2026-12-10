@@ -13,19 +13,42 @@ public sealed class GuestDirectoryController(ApplicationDbContext db, IPermissio
 {
     private long LoginId => long.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
     [HttpGet("guest-directory"), Authorize(Policy = "CanCreateGuest")]
-    public async Task<IActionResult> Search(long eventId, [FromQuery] string? query)
+    public async Task<IActionResult> Search(long eventId, [FromQuery] string? query,
+        [FromQuery] string? surname, [FromQuery] string? firstName, [FromQuery] string? patronymic,
+        [FromQuery] string? email, [FromQuery] string? phone)
     {
         if (!(await permissions.GetUserGroupInEventAsync(LoginId, eventId)).HasValue) return StatusCode(403);
         query = query?.Trim();
-        if (query is null || query.Length is < 2 or > 100) return BadRequest(new { message = "Введите от 2 до 100 символов." });
+        surname = surname?.Trim();
+        firstName = firstName?.Trim();
+        patronymic = patronymic?.Trim();
+        email = email?.Trim();
+        phone = phone?.Trim();
+        var terms = new[] { query, surname, firstName, patronymic, email, phone };
+        if (!terms.Any(term => term?.Length >= 2) || terms.Any(term => term?.Length > 255)) return BadRequest(new { message = "Введите от 2 до 255 символов." });
         var people = await new GuestDirectoryService(db, permissions).VisiblePeople(LoginId);
-        return Ok(await people.IgnoreQueryFilters().AsNoTracking().Where(x => EF.Functions.ILike(x.Name, $"%{query}%")
-            || (x.Email != null && EF.Functions.ILike(x.Email, $"%{query}%"))
-            || (x.Phone != null && EF.Functions.ILike(x.Phone, $"%{query}%")))
+        var matches = people.IgnoreQueryFilters().AsNoTracking();
+        if (!string.IsNullOrEmpty(query))
+        {
+            var pattern = ContainsPattern(query);
+            matches = matches.Where(x => EF.Functions.ILike(x.Name, pattern, "\\")
+                || (x.Email != null && EF.Functions.ILike(x.Email, pattern, "\\"))
+                || (x.Phone != null && EF.Functions.ILike(x.Phone, pattern, "\\")));
+        }
+        if (!string.IsNullOrEmpty(surname)) matches = matches.Where(x => EF.Functions.ILike(x.Surname, ContainsPattern(surname), "\\"));
+        if (!string.IsNullOrEmpty(firstName)) matches = matches.Where(x => EF.Functions.ILike(x.FirstName, ContainsPattern(firstName), "\\"));
+        if (!string.IsNullOrEmpty(patronymic)) matches = matches.Where(x => EF.Functions.ILike(x.Patronymic, ContainsPattern(patronymic), "\\"));
+        if (!string.IsNullOrEmpty(email)) matches = matches.Where(x => x.Email != null && EF.Functions.ILike(x.Email, ContainsPattern(email), "\\"));
+        if (!string.IsNullOrEmpty(phone)) matches = matches.Where(x => x.Phone != null && EF.Functions.ILike(x.Phone, ContainsPattern(phone), "\\"));
+        return Ok(await matches
             .OrderBy(x => x.Name).ThenBy(x => x.Id).Take(20)
-            .Select(x => new { x.Id, x.Name, x.Email, x.Phone,
-                AlreadyAdded = x.Participations.Any(p => p.EventId == eventId) }).ToListAsync());
+            .Select(x => new { x.Id, x.Name, x.Surname, x.FirstName, x.Patronymic, x.Email, x.Phone,
+                AlreadyAdded = x.Participations.Any(p => p.EventId == eventId),
+                DeletedInCurrentEvent = x.Participations.Any(p => p.EventId == eventId && p.IsDeleted) }).ToListAsync());
     }
+    private static string ContainsPattern(string value) =>
+        "%" + value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+
     [HttpGet("guests/{guestId:long}/mail-attempts")]
     public async Task<IActionResult> History(long eventId, long guestId)
     {

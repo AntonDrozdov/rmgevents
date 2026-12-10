@@ -190,6 +190,7 @@ export const UsersPage: React.FC = () => {
   const [similarUsers, setSimilarUsers] = useState<UserSearchResultDto[]>([]);
   const [similarUsersLoading, setSimilarUsersLoading] = useState(false);
   const [similarUsersError, setSimilarUsersError] = useState("");
+  const [selectedSimilarUser, setSelectedSimilarUser] = useState<UserSearchResultDto | null>(null);
   const [similarUserSourceRoleName, setSimilarUserSourceRoleName] = useState<string | null>(null);
   const [isAdminPromotionWarningOpen, setIsAdminPromotionWarningOpen] = useState(false);
   const skipNextSearch = useRef(false);
@@ -328,6 +329,13 @@ export const UsersPage: React.FC = () => {
   useEffect(() => {
     if (!isCreateModalOpen || !eventId) return;
 
+    if (selectedSimilarUser) {
+      setSimilarUsers([]);
+      setSimilarUsersError("");
+      setSimilarUsersLoading(false);
+      return;
+    }
+
     if (skipNextSearch.current) {
       skipNextSearch.current = false;
       return;
@@ -374,6 +382,7 @@ export const UsersPage: React.FC = () => {
   }, [
     eventId,
     isCreateModalOpen,
+    selectedSimilarUser,
     formData.login,
     formData.surname,
     formData.name,
@@ -382,6 +391,7 @@ export const UsersPage: React.FC = () => {
 
   const openCreateModal = async () => {
     setIsCreateModalOpen(true);
+    setSelectedSimilarUser(null);
     setSimilarUserSourceRoleName(null);
     setIsAdminPromotionWarningOpen(false);
     setSelectedOrganizationEmployeeId(null);
@@ -400,6 +410,7 @@ export const UsersPage: React.FC = () => {
     setSimilarUsers([]);
     setSimilarUsersError("");
     setSimilarUsersLoading(false);
+    setSelectedSimilarUser(null);
     setSimilarUserSourceRoleName(null);
     setIsAdminPromotionWarningOpen(false);
     setOrganizationTreeSearch("");
@@ -411,6 +422,7 @@ export const UsersPage: React.FC = () => {
 
   const useOrganizationEmployee = (employee: OrganizationEmployeeTreeItemDto) => {
     skipNextSearch.current = true;
+    setSelectedSimilarUser(null);
     setSelectedOrganizationEmployeeId(employee.id);
     setSelectedOrganizationEmployeePosition(employee.position);
     setSimilarUserSourceRoleName(null);
@@ -438,7 +450,6 @@ export const UsersPage: React.FC = () => {
     );
     const roleId = String(role?.id ?? formData.roleId);
 
-    skipNextSearch.current = true;
     setSelectedOrganizationEmployeeId(null);
     setSelectedOrganizationEmployeePosition("");
     setLoginManuallyEdited(true);
@@ -456,7 +467,14 @@ export const UsersPage: React.FC = () => {
     });
     setSimilarUsers([]);
     setSimilarUsersError("");
+    setSelectedSimilarUser(user);
     setSimilarUserSourceRoleName(user.roleName ?? null);
+  };
+
+  const clearSimilarUser = () => {
+    setSelectedSimilarUser(null);
+    setSimilarUserSourceRoleName(null);
+    setIsAdminPromotionWarningOpen(false);
   };
 
   const createUserFromForm = async () => {
@@ -474,9 +492,11 @@ export const UsersPage: React.FC = () => {
         roleId: Number(formData.roleId),
         groupId: Number(formData.groupId),
         organizationEmployeeId: selectedOrganizationEmployeeId ?? undefined,
+        existingLoginId: selectedSimilarUser?.loginId,
       });
       setFormData(emptyForm(String(flatGroups[0]?.id ?? ""), String(roles[0]?.id ?? "")));
       setLoginManuallyEdited(false);
+      setSelectedSimilarUser(null);
       setSimilarUserSourceRoleName(null);
       setIsAdminPromotionWarningOpen(false);
       setIsCreateModalOpen(false);
@@ -840,8 +860,8 @@ export const UsersPage: React.FC = () => {
       {isCreateModalOpen && (
         <Modal
           className="employee-form-modal employee-create-modal"
-          title="Создать сотрудника"
-          description="Заполните данные сотрудника и выберите его роль и группу."
+          title="Добавление сотрудника"
+
           onClose={closeCreateModal}
         >
           <div className="employee-create-layout employee-create-layout-with-similar">
@@ -893,18 +913,30 @@ export const UsersPage: React.FC = () => {
 
           <form id="employee-create-form" className="form employee-form" onSubmit={handleSubmit}>
             <div className="employee-form-fields">
-            <label className="field">
-              <span>Фамилия *</span>
-              <input value={formData.surname} onChange={(event) => setFormData({ ...formData, surname: event.target.value })} disabled={saving} required />
-            </label>
-            <label className="field">
-              <span>Имя *</span>
-              <input value={formData.name} onChange={(event) => setFormData({ ...formData, name: event.target.value })} disabled={saving} required />
-            </label>
-            <label className="field">
-              <span>Отчество</span>
-              <input value={formData.additionalName} onChange={(event) => setFormData({ ...formData, additionalName: event.target.value })} disabled={saving} />
-            </label>
+            <div className="employee-identity-fields">
+              <div className="employee-identity-header">
+                <strong title={selectedSimilarUser ? formatUserName(selectedSimilarUser) : undefined}>
+                  {selectedSimilarUser ? `Выбран: ${formatUserName(selectedSimilarUser)}` : "ФИО"}
+                </strong>
+                {selectedSimilarUser && (
+                  <button type="button" className="guest-identity-cancel" disabled={saving} onClick={clearSimilarUser}>
+                    <span aria-hidden="true">×</span> Отменить выбор
+                  </button>
+                )}
+              </div>
+              <label className="field employee-create-name-field">
+                <span>Фамилия *</span>
+                <input value={formData.surname} onChange={(event) => setFormData({ ...formData, surname: event.target.value })} disabled={saving || !!selectedSimilarUser} required />
+              </label>
+              <label className="field employee-create-name-field">
+                <span>Имя *</span>
+                <input value={formData.name} onChange={(event) => setFormData({ ...formData, name: event.target.value })} disabled={saving || !!selectedSimilarUser} required />
+              </label>
+              <label className="field employee-create-name-field">
+                <span>Отчество</span>
+                <input value={formData.additionalName} onChange={(event) => setFormData({ ...formData, additionalName: event.target.value })} disabled={saving || !!selectedSimilarUser} />
+              </label>
+            </div>
             <label className="field">
               <span>Email *</span>
               <input
@@ -930,7 +962,7 @@ export const UsersPage: React.FC = () => {
                   setLoginManuallyEdited(true);
                   setFormData({ ...formData, login: event.target.value });
                 }}
-                disabled={saving}
+                disabled={saving || !!selectedSimilarUser}
                 required
               />
             </label>
@@ -995,11 +1027,12 @@ export const UsersPage: React.FC = () => {
             </div>
           </form>
             </div>
-            <div className="similar-employees" aria-live="polite">
+            <section className="similar-employees-section" aria-live="polite">
               <div className="similar-employees-heading">
                 <strong>Похожие сотрудники</strong>
                 {similarUsersLoading && <span>Ищем...</span>}
               </div>
+              <div className="similar-employees">
               {similarUsersError ? (
                 <div className="similar-employees-message error-text">{similarUsersError}</div>
               ) : similarUsers.length > 0 ? (
@@ -1025,14 +1058,18 @@ export const UsersPage: React.FC = () => {
                         <span>{user.roleName || "—"}</span>
                         <span>{user.groupName || "—"}</span>
                       </div>
-                      <button
-                        className="secondary-button similar-employee-use"
-                        type="button"
-                        onClick={() => useSimilarUser(user)}
-                        disabled={saving || referencesLoading}
-                      >
-                        Использовать
-                      </button>
+                      {user.alreadyInEvent ? (
+                        <span className="similar-employee-existing">Уже в мероприятии</span>
+                      ) : (
+                        <button
+                          className="secondary-button similar-employee-use"
+                          type="button"
+                          onClick={() => useSimilarUser(user)}
+                          disabled={saving || referencesLoading}
+                        >
+                          Использовать
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1043,7 +1080,8 @@ export const UsersPage: React.FC = () => {
                     : "Введите не менее двух символов в логине, фамилии, имени или email."}
                 </div>
               )}
-            </div>
+              </div>
+            </section>
             <div className="modal-actions">
               <button className="secondary-button" type="button" onClick={closeCreateModal} disabled={saving}>
                 Закрыть
@@ -1091,8 +1129,8 @@ export const UsersPage: React.FC = () => {
       {editingUser && (
         <Modal
           className="employee-form-modal"
-          title="Редактировать сотрудника"
-          description="Можно изменить данные сотрудника, его логин, роль и группу."
+          title="Редактирование сотрудника"
+
           onClose={closeEditModal}
         >
           {error && <div className="alert alert-error">{error}</div>}
