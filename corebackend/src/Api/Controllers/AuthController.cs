@@ -3,12 +3,13 @@ using Application.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class AuthController(IAuthService authService) : ControllerBase
+public sealed class AuthController(IAuthService authService, IPasswordSetupService passwordSetupService) : ControllerBase
 {
     [AllowAnonymous]
     [HttpPost("login")]
@@ -64,5 +65,30 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
             return BadRequest("Текущий пароль указан неверно.");
 
         return Ok(new ChangePasswordResponse(sid));
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("password-setup")]
+    [HttpPost("password-setup/validate")]
+    public async Task<ActionResult<PasswordSetupValidationResponse>> ValidatePasswordSetup(
+        PasswordSetupTokenRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await passwordSetupService.ValidateAsync(request.Token, cancellationToken);
+        return Ok(new PasswordSetupValidationResponse(result.Valid, result.Login));
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("password-setup")]
+    [HttpPost("set-password")]
+    public async Task<IActionResult> SetPassword(SetPasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 8)
+            return BadRequest("Новый пароль должен содержать не менее 8 символов.");
+
+        if (!await passwordSetupService.CompleteAsync(request.Token, request.NewPassword, cancellationToken))
+            return BadRequest("Ссылка недействительна, уже использована или срок её действия истёк.");
+
+        return NoContent();
     }
 }

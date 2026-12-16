@@ -48,8 +48,12 @@ function readStoredChat(key: string): StoredChat | null {
 function executionMessage(value: unknown) {
   if (value && typeof value === "object" && "message" in value && typeof value.message === "string")
     return value.message;
-  if (value && typeof value === "object" && "temporaryPassword" in value && typeof value.temporaryPassword === "string")
-    return `Действие выполнено. Временный пароль: ${value.temporaryPassword}`;
+  if (value && typeof value === "object" && "passwordSetup" in value) {
+    const delivery = value.passwordSetup as { status?: string; recipientEmail?: string } | null;
+    return delivery?.status === "sent"
+      ? `Действие выполнено. Ссылка для установки пароля отправлена на ${delivery.recipientEmail ?? "email сотрудника"}.`
+      : "Действие выполнено, но письмо не отправлено. Проверьте SMTP и повторите отправку в разделе «Сотрудники».";
+  }
   if (value && typeof value === "object" && "changedCount" in value) {
     const result = value as { changedCount?: number; skippedCount?: number };
     return `Действие выполнено. Изменено: ${result.changedCount ?? 0}, пропущено: ${result.skippedCount ?? 0}.`;

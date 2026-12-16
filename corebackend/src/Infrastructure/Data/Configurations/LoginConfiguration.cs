@@ -25,6 +25,10 @@ public sealed class LoginConfiguration : IEntityTypeConfiguration<Login>
             .HasColumnName("password_hash")
             .IsRequired();
 
+        builder.Property(x => x.AccountEmail)
+            .HasColumnName("account_email")
+            .HasMaxLength(255);
+
         builder.Property(x => x.MustChangePassword)
             .HasColumnName("must_change_password")
             .HasDefaultValue(false)

@@ -280,6 +280,23 @@ export interface UserDto {
   createdAt: string;
 }
 
+export interface PasswordSetupDeliveryDto {
+  status: "sent" | "failed";
+  recipientEmail: string;
+  message?: string | null;
+}
+
+export interface CreateUserResponse {
+  user: UserDto;
+  accountCreated: boolean;
+  passwordSetup?: PasswordSetupDeliveryDto | null;
+}
+
+export interface PasswordSetupValidationResponse {
+  valid: boolean;
+  login?: string | null;
+}
+
 export interface UserSearchResultDto {
   id: number;
   loginId: number;

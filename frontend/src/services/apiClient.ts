@@ -37,6 +37,7 @@ import {
   CompanionInput,
   CreateTagRequest,
   CreateUserRequest,
+  CreateUserResponse,
   EventDetailDto,
   EventDto,
   EventLogDto,
@@ -51,6 +52,8 @@ import {
   GuestSearchResultDto,
   LoginRequest,
   LoginResponse,
+  PasswordSetupDeliveryDto,
+  PasswordSetupValidationResponse,
   OrganizationImportResultDto,
   OrganizationStructureTreeDto,
   PagedResultDto,
@@ -557,8 +560,8 @@ class ApiClient {
     return response.data;
   }
 
-  async createUser(eventId: string | number, request: CreateUserRequest): Promise<UserDto> {
-    const response = await this.client.post<UserDto>(`/events/${eventId}/users`, request);
+  async createUser(eventId: string | number, request: CreateUserRequest): Promise<CreateUserResponse> {
+    const response = await this.client.post<CreateUserResponse>(`/events/${eventId}/users`, request);
     return response.data;
   }
 
@@ -570,11 +573,23 @@ class ApiClient {
     await this.client.delete(`/events/${eventId}/users/${userId}`);
   }
 
-  async resetUserPassword(eventId: string | number, userId: number): Promise<string> {
-    const response = await this.client.post<{ temporaryPassword: string }>(
-      `/events/${eventId}/users/${userId}/reset-password`
+  async sendUserPasswordSetup(eventId: string | number, userId: number): Promise<PasswordSetupDeliveryDto> {
+    const response = await this.client.post<{ passwordSetup: PasswordSetupDeliveryDto }>(
+      `/events/${eventId}/users/${userId}/password-setup-email`
     );
-    return response.data.temporaryPassword;
+    return response.data.passwordSetup;
+  }
+
+  async validatePasswordSetup(token: string): Promise<PasswordSetupValidationResponse> {
+    const response = await this.client.post<PasswordSetupValidationResponse>(
+      "/auth/password-setup/validate",
+      { token }
+    );
+    return response.data;
+  }
+
+  async setPassword(token: string, newPassword: string): Promise<void> {
+    await this.client.post("/auth/set-password", { token, newPassword });
   }
 }
 

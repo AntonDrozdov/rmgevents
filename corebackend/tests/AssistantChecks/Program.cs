@@ -160,10 +160,10 @@ Check(minimalCategory.Request.Body!.Value.GetProperty("color").GetString() == "#
 var minimalTag = await catalog.BuildAsync(Args("""{"operation":"create_tag","data":{"body":{"name":"Минимальная метка"}}}"""), 7, 9);
 Check(minimalTag.Request.Body!.Value.GetProperty("color").GetString() == "#FFFFFF",
     "tag creation applies the application default color");
-var minimalUser = await catalog.BuildAsync(Args("""{"operation":"create_user","data":{"body":{"login":"new.user","name":"Иван","surname":"Иванов","roleId":4}}}"""), 7, 9);
+var minimalUser = await catalog.BuildAsync(Args("""{"operation":"create_user","data":{"body":{"login":"new.user","name":"Иван","surname":"Иванов","email":"new.user@example.com","roleId":4}}}"""), 7, 9);
 Check(minimalUser.Request.Body!.Value.GetProperty("groupId").GetInt64() == actor.GroupId
-    && minimalUser.Request.Body!.Value.GetProperty("email").ValueKind == JsonValueKind.Null,
-    "employee creation defaults the group and leaves optional contacts empty");
+    && minimalUser.Request.Body!.Value.GetProperty("email").GetString() == "new.user@example.com",
+    "employee creation defaults the group and requires the account email");
 var minimalPlacement = await catalog.BuildAsync(Args("""{"operation":"create_placement","data":{"body":{"name":"Стол"}}}"""), 7, 9);
 Check(minimalPlacement.Request.Body!.Value.GetProperty("groupId").GetInt64() == actor.GroupId
     && minimalPlacement.Request.Body!.Value.GetProperty("quota").GetInt32() == 10

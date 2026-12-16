@@ -24,6 +24,9 @@ builder.Services.AddRateLimiter(options =>
         (context.Request.RouteValues["code"] is string code && code.Length == 64
             ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(code))) : "invalid"),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("password-setup", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 builder.Services.AddAssistant();
 builder.Services.AddEndpointsApiExplorer();
@@ -133,13 +136,15 @@ app.UseRateLimiter();
 app.Use(async (context, next) =>
 {
     var mustChangePassword = context.User.FindFirst("must_change_password")?.Value;
-    var isChangePasswordRequest = context.Request.Path.Equals(
-        "/api/auth/change-password",
-        StringComparison.OrdinalIgnoreCase);
+    var isPasswordRequest = context.Request.Path.Equals(
+            "/api/auth/change-password",
+            StringComparison.OrdinalIgnoreCase)
+        || context.Request.Path.StartsWithSegments("/api/auth/password-setup", StringComparison.OrdinalIgnoreCase)
+        || context.Request.Path.Equals("/api/auth/set-password", StringComparison.OrdinalIgnoreCase);
 
     if (context.User.Identity?.IsAuthenticated == true
         && string.Equals(mustChangePassword, "true", StringComparison.OrdinalIgnoreCase)
-        && !isChangePasswordRequest)
+        && !isPasswordRequest)
     {
         context.Response.StatusCode = StatusCodes.Status428PreconditionRequired;
         await context.Response.WriteAsJsonAsync(new

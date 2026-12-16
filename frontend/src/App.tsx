@@ -16,6 +16,7 @@ import { TagsPage } from "./pages/TagsPage";
 import { PublicGuestPage } from "./pages/PublicGuestPage";
 import { TemplatesPage } from "./pages/TemplatesPage";
 import { InvitationPage } from "./pages/InvitationPage";
+import { SetPasswordPage } from "./pages/SetPasswordPage";
 
 function App() {
   return (
@@ -24,6 +25,7 @@ function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route path="/set-password" element={<SetPasswordPage />} />
           <Route path="/guest/:publicId" element={<PublicGuestPage />} />
           <Route path="/approve/:personalCode" element={<InvitationPage />} />
           <Route

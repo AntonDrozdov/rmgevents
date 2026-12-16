@@ -9,6 +9,7 @@ import {
   OrganizationDepartmentTreeItemDto,
   OrganizationEmployeeTreeItemDto,
   OrganizationStructureTreeDto,
+  PasswordSetupDeliveryDto,
   RoleDto,
   UserDto,
   UserSearchResultDto,
@@ -201,7 +202,7 @@ export const UsersPage: React.FC = () => {
   const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
   const [resettingPasswordUserId, setResettingPasswordUserId] = useState<number | null>(null);
   const [resetPasswordUser, setResetPasswordUser] = useState<UserDto | null>(null);
-  const [temporaryPassword, setTemporaryPassword] = useState("");
+  const [passwordSetupDelivery, setPasswordSetupDelivery] = useState<PasswordSetupDeliveryDto | null>(null);
   const [resetPasswordError, setResetPasswordError] = useState("");
 
   const selectedEvent = useMemo(() => events.find((event) => String(event.id) === eventId) ?? currentEvent, [events, eventId, currentEvent]);
@@ -482,7 +483,7 @@ export const UsersPage: React.FC = () => {
     setSaving(true);
 
     try {
-      await apiClient.createUser(eventId, {
+      const result = await apiClient.createUser(eventId, {
         login: formData.login.trim(),
         name: formData.name.trim(),
         surname: formData.surname.trim(),
@@ -494,6 +495,9 @@ export const UsersPage: React.FC = () => {
         organizationEmployeeId: selectedOrganizationEmployeeId ?? undefined,
         existingLoginId: selectedSimilarUser?.loginId,
       });
+      if (result.passwordSetup?.status === "failed") {
+        setError(`Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку из списка сотрудников.`);
+      }
       setFormData(emptyForm(String(flatGroups[0]?.id ?? ""), String(roles[0]?.id ?? "")));
       setLoginManuallyEdited(false);
       setSelectedSimilarUser(null);
@@ -630,14 +634,14 @@ export const UsersPage: React.FC = () => {
 
   const openResetPasswordModal = (user: UserDto) => {
     setResetPasswordUser(user);
-    setTemporaryPassword("");
+    setPasswordSetupDelivery(null);
     setResetPasswordError("");
   };
 
   const closeResetPasswordModal = () => {
     if (resettingPasswordUserId !== null) return;
     setResetPasswordUser(null);
-    setTemporaryPassword("");
+    setPasswordSetupDelivery(null);
     setResetPasswordError("");
   };
 
@@ -648,8 +652,8 @@ export const UsersPage: React.FC = () => {
     setResettingPasswordUserId(resetPasswordUser.id);
 
     try {
-      const password = await apiClient.resetUserPassword(eventId, resetPasswordUser.id);
-      setTemporaryPassword(password);
+      const delivery = await apiClient.sendUserPasswordSetup(eventId, resetPasswordUser.id);
+      setPasswordSetupDelivery(delivery);
     } catch (err) {
       const backendMessage = axios.isAxiosError(err) && typeof err.response?.data === "string"
         ? err.response.data
@@ -1234,17 +1238,13 @@ export const UsersPage: React.FC = () => {
 
       {resetPasswordUser && (
         <Modal
-          title={temporaryPassword ? "Пароль сброшен" : "Сбросить пароль"}
+          title={passwordSetupDelivery?.status === "sent" ? "Ссылка отправлена" : "Отправить ссылку для пароля"}
           onClose={closeResetPasswordModal}
         >
-          {temporaryPassword ? (
+          {passwordSetupDelivery?.status === "sent" ? (
             <>
               <p className="muted">
-                Пароль сотрудника «{formatUserName(resetPasswordUser)}» успешно сброшен.
-              </p>
-              <p>Временный пароль равен логину сотрудника.</p>
-              <p className="muted">
-                При следующем входе сотруднику потребуется изменить пароль.
+                Ссылка для установки пароля сотрудника «{formatUserName(resetPasswordUser)}» отправлена на {passwordSetupDelivery.recipientEmail}.
               </p>
               <div className="modal-actions">
                 <button className="primary-button" type="button" onClick={closeResetPasswordModal}>
@@ -1255,16 +1255,19 @@ export const UsersPage: React.FC = () => {
           ) : (
             <>
               <p>
-                Вы уверены, что хотите сбросить пароль сотрудника «{formatUserName(resetPasswordUser)}»?
+                Отправить сотруднику «{formatUserName(resetPasswordUser)}» ссылку для установки нового пароля?
               </p>
-              <p className="muted">Временный пароль будет равен логину сотрудника.</p>
+              <p className="muted">Текущий пароль перестанет действовать. Ссылка будет активна 24 часа.</p>
+              {passwordSetupDelivery?.status === "failed" && (
+                <div className="alert alert-error">Письмо на {passwordSetupDelivery.recipientEmail} не отправлено. Проверьте SMTP и повторите попытку.</div>
+              )}
               {resetPasswordError && <div className="alert alert-error">{resetPasswordError}</div>}
               <div className="modal-actions">
                 <button className="secondary-button" type="button" onClick={closeResetPasswordModal} disabled={resettingPasswordUserId !== null}>
-                  Нет
+                  Отмена
                 </button>
                 <button className="danger-button" type="button" onClick={confirmResetPassword} disabled={resettingPasswordUserId !== null}>
-                  {resettingPasswordUserId !== null ? "Сбрасываем..." : "Да, сбросить"}
+                  {resettingPasswordUserId !== null ? "Отправляем..." : passwordSetupDelivery ? "Отправить повторно" : "Отправить"}
                 </button>
               </div>
             </>

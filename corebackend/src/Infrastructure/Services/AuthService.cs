@@ -3,6 +3,8 @@ using Application.Services;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Cryptography;
 using System.Text;
+using Application.Entities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Configuration;
 
@@ -12,13 +14,22 @@ public sealed class AuthService(
     ILoginRepository loginRepository,
     IUserRepository userRepository,
     IConfiguration configuration,
-    ISidProtector sidProtector) : IAuthService
+    ISidProtector sidProtector,
+    IPasswordHasher<Login> passwordHasher) : IAuthService
 {
     public async Task<(long LoginId, string Sid, bool MustChangePassword)?> LoginAsync(string loginValue, string password)
     {
         var login = await loginRepository.GetByLoginAsync(loginValue);
-        if (login == null || !VerifyPassword(password, login.PasswordHash))
+        if (login == null)
             return null;
+
+        var verification = VerifyPassword(login, password);
+        if (!verification.Verified) return null;
+        if (verification.Rehash)
+        {
+            login.PasswordHash = passwordHasher.HashPassword(login, password);
+            await loginRepository.SaveChangesAsync();
+        }
         
         return (
             login.Id,
@@ -70,15 +81,15 @@ public sealed class AuthService(
         if (existingLogin != null)
             return null;
         
-        var passwordHash = HashPassword(password);
         var login = new Application.Entities.Login
         {
             Id = 0,
             LoginValue = loginValue,
-            PasswordHash = passwordHash,
+            PasswordHash = string.Empty,
             MustChangePassword = false,
             CreatedAt = DateTimeOffset.UtcNow
         };
+        login.PasswordHash = passwordHasher.HashPassword(login, password);
         
         await loginRepository.AddAsync(login);
         await loginRepository.SaveChangesAsync();
@@ -86,28 +97,31 @@ public sealed class AuthService(
         return login.Id;
     }
 
-    public async Task<Application.Entities.Login> CreateTemporaryLoginAsync(string loginValue)
+    public async Task<Application.Entities.Login> CreatePendingLoginAsync(string loginValue, string accountEmail)
     {
         var login = new Application.Entities.Login
         {
             Id = 0,
             LoginValue = loginValue,
-            PasswordHash = HashPassword(loginValue),
+            PasswordHash = string.Empty,
+            AccountEmail = accountEmail.Trim(),
             MustChangePassword = true,
             CreatedAt = DateTimeOffset.UtcNow
         };
+        var unavailablePassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        login.PasswordHash = passwordHasher.HashPassword(login, unavailablePassword);
 
         await loginRepository.AddAsync(login);
         await loginRepository.SaveChangesAsync();
         return login;
     }
 
-    public async Task ResetPasswordAsync(long loginId)
+    public async Task InvalidatePasswordAsync(long loginId)
     {
         var login = await loginRepository.GetByIdAsync(loginId)
             ?? throw new InvalidOperationException($"Login {loginId} not found");
 
-        login.PasswordHash = HashPassword(login.LoginValue);
+        login.PasswordHash = passwordHasher.HashPassword(login, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
         login.MustChangePassword = true;
         await loginRepository.SaveChangesAsync();
     }
@@ -118,10 +132,10 @@ public sealed class AuthService(
         string newPassword)
     {
         var login = await loginRepository.GetByIdAsync(loginId);
-        if (login == null || !VerifyPassword(currentPassword, login.PasswordHash))
+        if (login == null || !VerifyPassword(login, currentPassword).Verified)
             return null;
 
-        login.PasswordHash = HashPassword(newPassword);
+        login.PasswordHash = passwordHasher.HashPassword(login, newPassword);
         login.MustChangePassword = false;
         await loginRepository.SaveChangesAsync();
 
@@ -154,16 +168,19 @@ public sealed class AuthService(
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
     
-    private static string HashPassword(string password)
+    private (bool Verified, bool Rehash) VerifyPassword(Login login, string password)
     {
-        using var sha256 = SHA256.Create();
-        var hashedBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password));
-        return Convert.ToBase64String(hashedBytes);
+        if (IsLegacyHash(login.PasswordHash))
+        {
+            var expected = Convert.FromBase64String(login.PasswordHash);
+            var actual = SHA256.HashData(Encoding.UTF8.GetBytes(password));
+            return (CryptographicOperations.FixedTimeEquals(expected, actual), true);
+        }
+
+        var result = passwordHasher.VerifyHashedPassword(login, login.PasswordHash, password);
+        return (result != PasswordVerificationResult.Failed, result == PasswordVerificationResult.SuccessRehashNeeded);
     }
-    
-    private static bool VerifyPassword(string password, string hash)
-    {
-        var hashOfInput = HashPassword(password);
-        return hashOfInput == hash;
-    }
+
+    private static bool IsLegacyHash(string hash)
+        => hash.Length == 44 && Convert.TryFromBase64String(hash, new Span<byte>(new byte[32]), out var written) && written == 32;
 }

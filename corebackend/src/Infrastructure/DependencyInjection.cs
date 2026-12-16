@@ -3,6 +3,8 @@ using Application.Services;
 using Infrastructure.Data;
 using Infrastructure.Repositories;
 using Infrastructure.Services;
+using Application.Entities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,6 +26,8 @@ public static class DependencyInjection
         services.AddHttpContextAccessor();
         services.AddScoped<PlacementService>();
         services.AddScoped<IEmailSender, SmtpEmailSender>();
+        services.AddScoped<IPasswordHasher<Login>, PasswordHasher<Login>>();
+        services.AddScoped<IPasswordSetupService, PasswordSetupService>();
         services.AddScoped<ITicketRenderer, TicketRenderer>();
         services.AddScoped<IInvitationService, InvitationService>();
         services.AddScoped<PlacementEditLockService>();

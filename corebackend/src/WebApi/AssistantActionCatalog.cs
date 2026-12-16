@@ -152,7 +152,7 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
             "create_user" => A(operation, "Создать сотрудника", "POST", EventPath(id, "/users"), RequiredBody(body), Describe(data, "Создание сотрудника и учётной записи")),
             "update_user" => EntityBody(operation, id, data, "userId", "users", "Изменить сотрудника", "PUT", body),
             "delete_user" => EntityDelete(operation, id, data, "userId", "users", "Удалить сотрудника"),
-            "reset_user_password" => A(operation, $"Сбросить пароль сотрудника #{Long(data, "userId")}", "POST", EventPath(id, $"/users/{Long(data, "userId")}/reset-password"), null, "Создание временного пароля; он будет показан один раз"),
+            "reset_user_password" => A(operation, $"Отправить ссылку смены пароля сотруднику #{Long(data, "userId")}", "POST", EventPath(id, $"/users/{Long(data, "userId")}/password-setup-email"), null, "Старый пароль будет отключён, ссылка отправится на email учётной записи"),
 
             "create_placement" => A(operation, "Создать объект размещения", "POST", EventPath(id, "/placements"), RequiredBody(body), Describe(data, "Создание объекта на схеме")),
             "update_placement" => EntityBody(operation, id, data, "placementId", "placements", "Изменить объект размещения", "PUT", body),
@@ -339,7 +339,7 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
             case "create_user":
                 CopyFlatFields("login", "name", "surname", "additionalName", "email", "tel", "roleId", "groupId", "organizationEmployeeId");
                 if (member is not null) Fill(body, "groupId", member.GroupId);
-                Fill(body, "additionalName", null); Fill(body, "email", null); Fill(body, "tel", null);
+                Fill(body, "additionalName", null); Fill(body, "tel", null);
                 Fill(body, "organizationEmployeeId", null);
                 break;
             case "create_placement":
@@ -396,6 +396,7 @@ public sealed class AssistantActionCatalog(IUserService users, IPermissionServic
             case "create_tag": String(completedBody, "name", 50); break;
             case "create_user":
                 String(completedBody, "login", 255); String(completedBody, "name", 255); String(completedBody, "surname", 255);
+                String(completedBody, "email", 255);
                 Long(completedBody, "roleId"); Long(completedBody, "groupId");
                 break;
             case "create_placement":

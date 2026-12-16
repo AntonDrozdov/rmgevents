@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { RmgLogo } from "../components/RmgLogo";
 import { useAuth } from "../contexts/AuthContext";
 
 export const LoginPage: React.FC = () => {
-  const [loginName, setLoginName] = useState("");
+  const location = useLocation();
+  const state = location.state as { passwordSet?: boolean; login?: string } | null;
+  const [loginName, setLoginName] = useState(state?.login ?? "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -43,6 +45,7 @@ export const LoginPage: React.FC = () => {
         </p>
 
         <form className="form" onSubmit={handleSubmit}>
+          {state?.passwordSet && <div className="alert alert-success">Пароль установлен. Теперь войдите в систему.</div>}
           <label className="field">
             <span>Логин</span>
             <input

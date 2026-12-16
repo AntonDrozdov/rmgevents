@@ -1,8 +1,13 @@
 namespace Application.Services;
 
+public sealed record UserCreationResult(
+    Entities.User User,
+    bool AccountCreated,
+    PasswordSetupDelivery? PasswordSetup);
+
 public interface IUserService
 {
-    Task<Entities.User> CreateUserAsync(
+    Task<UserCreationResult> CreateUserAsync(
         long eventId,
         long creatorLoginId,
         string loginValue,
@@ -38,6 +43,6 @@ public interface IUserService
         long roleId,
         long groupId);
     Task AssignRoleAsync(long userId, long eventId, long roleId, long groupId);
-    Task<string> ResetUserPasswordAsync(long userId, long eventId, long actorLoginId);
+    Task<PasswordSetupDelivery> SendPasswordSetupAsync(long userId, long eventId, long actorLoginId);
     Task DeleteUserAsync(long userId, long actorLoginId);
 }

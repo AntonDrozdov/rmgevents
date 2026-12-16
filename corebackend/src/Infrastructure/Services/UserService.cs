@@ -2,8 +2,6 @@ using Application.Repositories;
 using Application.Services;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Infrastructure.Services;
 
@@ -14,9 +12,10 @@ public sealed class UserService(
     IRoleRepository roleRepository,
     IGroupRepository groupRepository,
     IEventStateGuard eventStateGuard,
-    IEventLogService eventLogService) : IUserService
+    IEventLogService eventLogService,
+    IPasswordSetupService passwordSetupService) : IUserService
 {
-    public async Task<Application.Entities.User> CreateUserAsync(
+    public async Task<UserCreationResult> CreateUserAsync(
         long eventId,
         long creatorLoginId,
         string loginValue,
@@ -42,6 +41,7 @@ public sealed class UserService(
         try
         {
             Application.Entities.Login? login;
+            var accountCreated = false;
             if (existingLoginId.HasValue)
             {
                 login = await loginRepository.GetByIdAsync(existingLoginId.Value)
@@ -58,7 +58,13 @@ public sealed class UserService(
                 throw new InvalidOperationException(
                     "Сотрудник с таким логином уже существует в этом мероприятии.");
 
-            login ??= await authService.CreateTemporaryLoginAsync(loginValue);
+            if (login is null)
+            {
+                if (!InvitationService.ValidEmail(email))
+                    throw new InvalidOperationException("Для новой учётной записи укажите корректный email сотрудника.");
+                login = await authService.CreatePendingLoginAsync(loginValue, email!.Trim());
+                accountCreated = true;
+            }
 
             var user = new Application.Entities.User
             {
@@ -90,7 +96,15 @@ public sealed class UserService(
                 "Создан сотрудник",
                 $"Сотрудник: {FormatUserName(createdUser)}");
 
-            return createdUser;
+            var passwordSetup = accountCreated
+                ? await passwordSetupService.IssueAsync(
+                    login.Id,
+                    login.AccountEmail!,
+                    "initial_setup",
+                    creatorLoginId)
+                : null;
+
+            return new UserCreationResult(createdUser, accountCreated, passwordSetup);
         }
         catch (DbUpdateException ex) when (
             ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
@@ -205,8 +219,6 @@ public sealed class UserService(
                 throw new InvalidOperationException("Указанный логин уже используется.");
 
             login.LoginValue = normalizedLogin;
-            if (login.MustChangePassword)
-                login.PasswordHash = HashPassword(normalizedLogin);
         }
 
         user.Name = name;
@@ -293,7 +305,7 @@ public sealed class UserService(
             $"Сотрудник: {userName}");
     }
 
-    public async Task<string> ResetUserPasswordAsync(long userId, long eventId, long actorLoginId)
+    public async Task<PasswordSetupDelivery> SendPasswordSetupAsync(long userId, long eventId, long actorLoginId)
     {
         var user = await userRepository.GetByIdAsync(userId);
         if (user == null || user.EventId != eventId)
@@ -301,18 +313,35 @@ public sealed class UserService(
 
         await eventStateGuard.EnsureActiveAsync(eventId);
 
-        await authService.ResetPasswordAsync(user.LoginId);
+        var login = user.Login
+            ?? await loginRepository.GetByIdAsync(user.LoginId)
+            ?? throw new InvalidOperationException($"Login {user.LoginId} not found");
+        var accountEmail = login.AccountEmail;
+        if (!InvitationService.ValidEmail(accountEmail))
+        {
+            if (!InvitationService.ValidEmail(user.Email))
+                throw new InvalidOperationException("У учётной записи не указан корректный email для отправки ссылки.");
+            accountEmail = user.Email!.Trim();
+            login.AccountEmail = accountEmail;
+            await loginRepository.SaveChangesAsync();
+        }
+
+        await authService.InvalidatePasswordAsync(user.LoginId);
+        var delivery = await passwordSetupService.IssueAsync(
+            user.LoginId,
+            accountEmail!,
+            "password_reset",
+            actorLoginId);
         await eventLogService.AddAsync(
             eventId,
             actorLoginId,
-            "password_reset",
+            delivery.Sent ? "password_setup_sent" : "password_setup_failed",
             "User",
             user.Id,
-            "Сброшен пароль сотрудника",
+            delivery.Sent ? "Отправлена ссылка смены пароля" : "Не удалось отправить ссылку смены пароля",
             $"Сотрудник: {FormatUserName(user)}");
 
-        return user.Login?.LoginValue
-            ?? throw new InvalidOperationException($"Login {user.LoginId} not found");
+        return delivery;
     }
 
     private async Task ValidateRoleAndGroupAsync(long eventId, long roleId, long groupId)
@@ -335,12 +364,6 @@ public sealed class UserService(
         if (group.Id != rootGroups[0].Id)
             throw new InvalidOperationException(
                 "Сотрудник с ролью Administrator должен состоять в корневой группе.");
-    }
-
-    private static string HashPassword(string password)
-    {
-        var hashedBytes = SHA256.HashData(Encoding.UTF8.GetBytes(password));
-        return Convert.ToBase64String(hashedBytes);
     }
 
     private static string FormatUserName(Application.Entities.User user)

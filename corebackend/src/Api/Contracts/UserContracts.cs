@@ -46,6 +46,16 @@ public sealed record CreateUserRequest(
     long? OrganizationEmployeeId,
     long? ExistingLoginId = null);
 
+public sealed record PasswordSetupDeliveryDto(
+    string Status,
+    string RecipientEmail,
+    string? Message);
+
+public sealed record CreateUserResponse(
+    UserDto User,
+    bool AccountCreated,
+    PasswordSetupDeliveryDto? PasswordSetup);
+
 public sealed record UpdateUserRequest(
     string Login,
     string Name,
@@ -56,4 +66,4 @@ public sealed record UpdateUserRequest(
     long RoleId,
     long GroupId);
 
-public sealed record ResetPasswordResponse(string TemporaryPassword);
+public sealed record ResetPasswordResponse(PasswordSetupDeliveryDto PasswordSetup);

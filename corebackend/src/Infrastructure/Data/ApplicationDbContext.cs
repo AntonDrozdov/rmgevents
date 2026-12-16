@@ -8,6 +8,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
 {
     public DbSet<ImageEntity> Images => Set<ImageEntity>();
     public DbSet<Login> Logins => Set<Login>();
+    public DbSet<PasswordSetupToken> PasswordSetupTokens => Set<PasswordSetupToken>();
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<Event> Events => Set<Event>();
     public DbSet<Role> Roles => Set<Role>();

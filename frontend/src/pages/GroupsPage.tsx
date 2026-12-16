@@ -1364,7 +1364,7 @@ export const GroupsPage = () => {
     setSaving(true);
     setError(null);
     try {
-      await apiClient.createUser(eventId, {
+      const result = await apiClient.createUser(eventId, {
         login: employeeFormData.login.trim(),
         name: employeeFormData.name.trim(),
         surname: employeeFormData.surname.trim(),
@@ -1376,6 +1376,10 @@ export const GroupsPage = () => {
         organizationEmployeeId: selectedOrganizationEmployeeId ?? undefined,
         existingLoginId: selectedSimilarUser?.loginId,
       });
+
+      if (result.passwordSetup?.status === "failed") {
+        setError(`Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку в разделе «Сотрудники».`);
+      }
 
       setEmployeeFormData(emptyEmployeeForm(String(editingGroup.group.id), employeeFormData.roleId));
       setEmployeeLoginManuallyEdited(false);

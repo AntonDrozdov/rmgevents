@@ -48,6 +48,9 @@ public sealed class UsersController(
             user.CreatedByUser?.Role?.Name,
             user.CreatedAt);
 
+    private static PasswordSetupDeliveryDto MapPasswordSetup(Application.Services.PasswordSetupDelivery delivery) =>
+        new(delivery.Sent ? "sent" : "failed", delivery.RecipientEmail, delivery.Message);
+
     [HttpGet]
     public async Task<ActionResult<List<UserDto>>> GetEventUsers(long eventId)
     {
@@ -87,7 +90,7 @@ public sealed class UsersController(
     
     [Authorize(Policy = "CanCreateUser")]
     [HttpPost]
-    public async Task<ActionResult<UserDto>> CreateUser(
+    public async Task<ActionResult<CreateUserResponse>> CreateUser(
         long eventId,
         CreateUserRequest request)
     {
@@ -95,7 +98,7 @@ public sealed class UsersController(
 
         try
         {
-            var user = await userService.CreateUserAsync(
+            var result = await userService.CreateUserAsync(
                 eventId,
                 loginId,
                 request.Login.Trim(),
@@ -110,8 +113,11 @@ public sealed class UsersController(
                 request.ExistingLoginId);
             
             return Created(
-                $"/users/{user.Id}",
-                MapUser(user));
+                $"/users/{result.User.Id}",
+                new CreateUserResponse(
+                    MapUser(result.User),
+                    result.AccountCreated,
+                    result.PasswordSetup is null ? null : MapPasswordSetup(result.PasswordSetup)));
         }
         catch (InvalidOperationException ex)
         {
@@ -161,14 +167,15 @@ public sealed class UsersController(
 
     [Authorize(Policy = "CanCreateUser")]
     [HttpPost("{userId:long}/reset-password")]
+    [HttpPost("{userId:long}/password-setup-email")]
     public async Task<ActionResult<ResetPasswordResponse>> ResetPassword(long eventId, long userId)
     {
         var loginId = long.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
         try
         {
-            var temporaryPassword = await userService.ResetUserPasswordAsync(userId, eventId, loginId);
-            return Ok(new ResetPasswordResponse(temporaryPassword));
+            var delivery = await userService.SendPasswordSetupAsync(userId, eventId, loginId);
+            return Ok(new ResetPasswordResponse(MapPasswordSetup(delivery)));
         }
         catch (InvalidOperationException ex)
         {
