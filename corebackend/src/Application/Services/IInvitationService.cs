@@ -11,9 +11,9 @@ public interface IEmailSender
 }
 public interface ITicketRenderer
 {
-    Task<byte[]> RenderAsync(Guest guest, TicketStyle template, string publicBaseUrl, CancellationToken ct = default);
+    Task<byte[]> RenderAsync(Guest guest, TicketStyle template, string publicBaseUrl, CancellationToken ct = default, byte[]? background = null);
 }
-public sealed record TicketStyle(long Id, long BackgroundImageId, int QrX, int QrY, int QrSize, int QrRadius);
+public sealed record TicketStyle(long Id, long BackgroundImageId, int QrX, int QrY, int QrSize, int QrRadius, string? BackgroundSha256 = null);
 public sealed record InvitationRow(long Id, string Name, string? Email, long? ParentGuestId, string Delivery, string? Error);
 public sealed record InvitationPreview(List<InvitationRow> Guests, int EmailCount, int CompanionCount);
 public sealed record InvitationSendResult(int SentCount, int CompanionCount, List<string> Errors);

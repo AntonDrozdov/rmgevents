@@ -75,7 +75,13 @@ public static class GuestStorageChecks
         second.InvitationEmail = second.Email; second.InvitationSentAt = DateTimeOffset.UtcNow; second.Status = "invited";
         var pageTemplate = await db.InvitationTemplates.FirstAsync(x => x.Kind == "page");
         second.InvitationPageSnapshot = JsonSerializer.Serialize(new { Template = pageTemplate, ConsentDocumentId = document.Id });
-        var ticketTemplate = await db.TicketTemplates.FirstAsync();
+        var ticketTemplate = await db.TicketTemplates.FirstAsync(x => x.EventId == 1 && x.IsDefault);
+        foreach (var eventId in new[] { second.EventId, reused.EventId })
+        {
+            db.InvitationTemplates.Add(new InvitationTemplate { EventId = eventId, Kind = "page", Name = "Page", IsDefault = true });
+            db.TicketTemplates.Add(new TicketTemplate { EventId = eventId, Name = "PDF", IsDefault = true,
+                BackgroundImageId = ticketTemplate.BackgroundImageId, QrX = 1200, QrY = 1800, QrSize = 400 });
+        }
         second.InvitationTicketSnapshot = JsonSerializer.Serialize(new TicketStyle(ticketTemplate.Id, ticketTemplate.BackgroundImageId, ticketTemplate.QrX, ticketTemplate.QrY, ticketTemplate.QrSize, ticketTemplate.QrRadius));
         await db.SaveChangesAsync();
         var smtp = new InvitationChecks.RecordingMail();

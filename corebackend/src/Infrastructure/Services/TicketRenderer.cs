@@ -10,9 +10,9 @@ namespace Infrastructure.Services;
 
 public sealed class TicketRenderer(ApplicationDbContext db) : ITicketRenderer
 {
-    public async Task<byte[]> RenderAsync(Guest guest, TicketStyle template, string publicBaseUrl, CancellationToken ct = default)
+    public async Task<byte[]> RenderAsync(Guest guest, TicketStyle template, string publicBaseUrl, CancellationToken ct = default, byte[]? background = null)
     {
-        var background = await db.Images.AsNoTracking().Where(x => x.Id == template.BackgroundImageId).Select(x => x.Data).SingleOrDefaultAsync(ct)
+        background ??= await db.Images.AsNoTracking().Where(x => x.Id == template.BackgroundImageId).Select(x => x.Data).SingleOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("Подложка приглашения не найдена.");
         using var document = new PdfDocument();
         document.Info.Title = $"Приглашение — {guest.Name}";

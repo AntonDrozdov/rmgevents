@@ -111,6 +111,13 @@ public static class InvitationChecks
         await db.SaveChangesAsync();
         check((await service.GetPageAsync(code)).ConsentDocumentId == updatedConsent.Id, "invitation forms use the current global consent document");
         await Denied(() => service.AcceptAsync(code, "New name", true, consentDocumentId: consent.Id), "an outdated consent document cannot be confirmed after its version changes");
+        var activePage = await db.InvitationTemplates.SingleAsync(x => x.EventId == 1 && x.Kind == "page" && x.IsDefault);
+        var activeStyle = await db.TicketTemplates.SingleAsync(x => x.EventId == 1 && x.IsDefault);
+        activePage.Text = "Updated {eventName}";
+        activeStyle.QrSize = 360;
+        await db.SaveChangesAsync();
+        check((await service.GetPageAsync(code)).Template.Text == activePage.Text,
+            "an existing link shows the current page template");
         smtp.FailTickets = true;
         smtp.BeforeTicketSend = async () =>
         {
@@ -146,14 +153,53 @@ public static class InvitationChecks
             "retry creates a new journal entry linked to the failed attempt instead of overwriting history");
         check(retried.TicketSent && ticketMessage.Email == "updated@example.test" && ticketMessage.Files.Count == 2,
             "ticket retry sends the main guest and selected email-less companion PDFs together");
-        check(ticketMessage.Files.Single(x => x.Name == $"invitation-{main.Id}.pdf").Data.SequenceEqual(pdf), "emailed invitation and downloaded invitation are the exact same PDF");
+        check(ticketMessage.Files.Any(x => x.Data.SequenceEqual(pdf)), "emailed invitation and downloaded invitation are the exact same PDF");
         var messagesBeforeRepeat = smtp.Messages.Count;
         await service.AcceptAsync(code, "Do not overwrite", true); await service.RetryTicketsAsync(code);
         check(smtp.Messages.Count == messagesBeforeRepeat && (await db.Guests.SingleAsync(x => x.Id == main.Id)).Name == "Новое ФИО гостя",
             "repeat confirmation preserves the registered name and does not resend delivered PDFs");
+        var original = await db.GuestTickets.AsNoTracking().SingleAsync(t => t.GuestId == main.Id && t.IsCurrent);
+        check(JsonSerializer.Deserialize<TicketStyle>(original.TemplateSnapshot) is { QrSize: 360, BackgroundSha256.Length: 64 },
+            "first registration uses the latest style and stores the background digest");
+        await db.TicketTemplates.Where(x => x.Id == activeStyle.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.QrSize, 320));
+        await service.GetPageAsync(code);
+        check((await service.GetPublicTicketAsync(code, main.Id)).SequenceEqual(pdf),
+            "opening the page and downloading after an edit leave the issued PDF unchanged");
+        smtp.FailTickets = true;
+        check(!(await service.RetryTicketsAsync(code)).TicketSent && !(await service.GetPageAsync(code)).TicketSent,
+            "an earlier success cannot hide failure to send an updated version");
+        smtp.FailTickets = false;
+        var replacement = await db.GuestTickets.AsNoTracking().SingleAsync(t => t.GuestId == main.Id && t.IsCurrent);
+        check(replacement.Id != original.Id && !replacement.Data.SequenceEqual(pdf)
+            && await db.GuestMailAttachments.AnyAsync(a => a.TicketId == original.Id && !a.Ticket!.IsCurrent && a.MailAttempt!.Status == "accepted"),
+            "reissuing preserves the original attachment and delivery history");
+        await service.RetryTicketsAsync(code);
+        await service.RetryTicketsAsync(code);
+        check(smtp.Messages.Count == messagesBeforeRepeat + 1 && smtp.Messages.Last().Files.Count == 2
+            && smtp.Messages.Last().Files.Any(f => f.Data.SequenceEqual(replacement.Data))
+            && await db.GuestTickets.CountAsync(t => t.GuestId == main.Id) == 2,
+            "only one new family bundle is sent, reusing committed replacements after SMTP failure");
+        var originalBackground = image.Data;
+        await db.Images.Where(x => x.Id == image.Id).ExecuteUpdateAsync(s =>
+            s.SetProperty(x => x.Data, originalBackground.Concat(new byte[] { 0 }).ToArray()));
+        async Task<InvitationResponse> ConcurrentRetry()
+        {
+            await using var other = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseNpgsql(db.Database.GetConnectionString()).Options);
+            var guard = new EventStateGuard(new EventRepository(other));
+            var concurrent = new InvitationService(other, new PlacementService(other, permissions, guard),
+                new GuestRepository(other), permissions, guard, smtp, new TicketRenderer(other), settings, NullLogger<InvitationService>.Instance);
+            return await concurrent.RetryTicketsAsync(code);
+        }
+        var concurrentResults = await Task.WhenAll(ConcurrentRetry(), ConcurrentRetry());
+        check(concurrentResults.All(r => r.TicketSent) && smtp.Messages.Count == messagesBeforeRepeat + 2
+            && await db.GuestTickets.CountAsync(t => t.GuestId == main.Id) == 3,
+            "parallel retries after changing background bytes under the same ID create and send one version");
         var later = await service.SendAsync(1, 1, Selection(excluded.Id));
+        var companionPdf = await service.GetPublicTicketAsync(code, excluded.Id);
         check(later.CompanionCount == 1 && later.Errors.Count == 0 && smtp.Messages.Last().Files.Count == 1
-            && smtp.Messages.Last().Files[0].Name == $"invitation-{excluded.Id}.pdf", "new email-less companions are immediately sent to an already registered main guest without repeating old files");
+            && smtp.Messages.Last().Files[0].Data.SequenceEqual(companionPdf), "new email-less companions are immediately sent to an already registered main guest without repeating old files");
         ownEmail = await db.Guests.SingleAsync(x => x.Id == ownEmail.Id);
         ownEmail.PlacementId = 1; ownEmail.PlacementSeatNumber = 9; await db.SaveChangesAsync();
         await service.DeclineAsync(ownCode); await service.DeclineAsync(ownCode);

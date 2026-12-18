@@ -232,18 +232,27 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
     public async Task<InvitationPage> GetPageAsync(string code)
     {
         var guest = await Resolve(code);
-        var snapshot = JsonSerializer.Deserialize<PageSnapshot>(guest.InvitationPageSnapshot!)!;
-        var tickets = guest.Status == "invitation_accepted" ? (await Bundle(guest)).Select(x => new InvitationTicket(x.Id, x.Name)).ToList() : [];
-        var sent = guest.Status == "invitation_accepted" && (await Bundle(guest)).All(x => x.TicketSentAt.HasValue);
-        var documentId = await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync() ?? snapshot.ConsentDocumentId;
-        return new(guest.Event!.Name, guest.Name, guest.Status, snapshot.Template, documentId, sent, tickets,
+        var template = await db.InvitationTemplates.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.EventId == guest.EventId && x.Kind == "page" && x.IsDefault)
+            ?? throw new InvalidOperationException("Шаблон страницы приглашения не настроен.");
+        List<Guest> bundle = guest.Status == "invitation_accepted" ? await Bundle(guest) : [];
+        var tickets = bundle.Select(x => new InvitationTicket(x.Id, x.Name)).ToList();
+        var sent = bundle.Count > 0 && await AllSent(guest, bundle);
+        var documentId = await CurrentConsentId();
+        return new(guest.Event!.Name, guest.Name, guest.Status, template, documentId, sent, tickets,
             guest.ConsentAcceptedAt is null || guest.ConsentDocumentId != documentId,
             guest.Person.Surname, guest.Person.FirstName, guest.Person.Patronymic, guest.Email, guest.Phone);
     }
+    private async Task<long> CurrentConsentId() =>
+        await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id)
+            .Select(x => (long?)x.Id).FirstOrDefaultAsync()
+        ?? throw new InvalidOperationException("Документ согласия не настроен.");
+
     public async Task<ConsentDocument> GetConsentAsync(string code)
     {
-        var page = await GetPageAsync(code);
-        return await db.ConsentDocuments.AsNoTracking().SingleAsync(x => x.Id == page.ConsentDocumentId);
+        await Resolve(code);
+        var documentId = await CurrentConsentId();
+        return await db.ConsentDocuments.AsNoTracking().SingleAsync(x => x.Id == documentId);
     }
     public async Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null, GuestNameParts? nameParts = null, string? email = null, string? phone = null)
     {
@@ -267,13 +276,10 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             var guest = await Resolve(code);
             if (guest.Status == "invitation_accepted")
             {
-                foreach (var member in await Bundle(guest)) await Ticket(member, null, ct);
                 return true;
             }
             if (guest.Status != "invited") throw new InvalidOperationException("Ответ на приглашение уже сохранён.");
-            var snapshot = JsonSerializer.Deserialize<PageSnapshot>(guest.InvitationPageSnapshot!)!;
-            var currentDocument = await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync()
-                ?? throw new InvalidOperationException("Документ согласия не настроен.");
+            var currentDocument = await CurrentConsentId();
             if (guest.ConsentAcceptedAt is null || guest.ConsentDocumentId != currentDocument)
             {
                 if (consentDocumentId.HasValue && consentDocumentId != currentDocument) throw new InvalidOperationException("Документ согласия обновлён. Обновите страницу и ознакомьтесь с новой версией.");
@@ -291,13 +297,13 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             guest.Status = "invitation_accepted"; guest.InvitationResponseAt = DateTimeOffset.UtcNow;
             Audit(guest, "invitation_accepted", null, name, "Гость принял приглашение и дал согласие на обработку персональных данных");
             // Commit the complete downloadable bundle together with registration, before SMTP.
-            foreach (var member in await Bundle(guest)) await Ticket(member, null, ct);
+            await PrepareTickets(await Bundle(guest), ct);
             await db.SaveChangesAsync(); created = true; return true;
         });
-        if (created) return await DeliverTickets(found.Id, ct);
+        if (created) return await DeliverTickets(found.Id, ct, prepared: true);
         var current = await Resolve(code);
         var bundle = await Bundle(current);
-        return new(true, bundle.All(x => x.TicketSentAt.HasValue), null, bundle.Select(x => new InvitationTicket(x.Id, x.Name)).ToList());
+        return new(true, await AllSent(current, bundle), null, bundle.Select(x => new InvitationTicket(x.Id, x.Name)).ToList());
     }
     public async Task DeclineAsync(string code)
     {
@@ -317,19 +323,19 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
     {
         var guest = await Resolve(code);
         if (guest.Status != "invitation_accepted") throw new InvalidOperationException("Сначала подтвердите участие.");
-        return await DeliverTickets(guest.Id, ct);
+        return await DeliverTickets(guest.Id, ct, manual: true);
     }
-    private async Task<InvitationResponse> DeliverTickets(long ownerId, CancellationToken ct)
+    private async Task<InvitationResponse> DeliverTickets(long ownerId, CancellationToken ct, bool prepared = false, bool manual = false)
     {
         // Persist PDFs independently of delivery, including companions added after registration.
         // A subsequent SMTP rollback must never remove files offered for download.
-        await placements.GuestTransaction(ownerId, async () =>
+        if (!prepared) await placements.GuestTransaction(ownerId, async () =>
         {
             var owner = await db.Guests.Include(x => x.Event).SingleAsync(x => x.Id == ownerId);
             if (owner.Status != "invitation_accepted" || !IsApproved(owner) || owner.Event!.IsArchived
                 || !string.Equals(owner.Email?.Trim(), owner.InvitationEmail, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Регистрация недоступна или email изменён.");
-            foreach (var guest in await Bundle(owner)) await Ticket(guest, null, ct);
+            await PrepareTickets(await Bundle(owner), ct);
             return true;
         });
         try
@@ -341,15 +347,19 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                     || !string.Equals(owner.Email?.Trim(), owner.InvitationEmail, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Регистрация недоступна или email изменён.");
                 var bundle = await Bundle(owner);
-                var files = new List<MailFile>();
-                foreach (var guest in bundle.Where(x => x.TicketSentAt is null))
-                    files.Add(new(InvitationFileName.Create(owner.Event!.Name, guest.Name), "application/pdf", await Ticket(guest, null, ct)));
-                if (files.Count > 0)
+                var pending = await PendingTickets(owner, bundle).OrderBy(t => t.GuestId).ToListAsync(ct);
+                if (pending.Count > 0)
                 {
-                    var pendingIds = bundle.Where(x => x.TicketSentAt is null).Select(x => x.Id).ToList();
-                    var ticketIds = await db.GuestTickets.Where(x => pendingIds.Contains(x.GuestId) && x.IsCurrent).Select(x => x.Id).ToListAsync(ct);
+                    var ticketIds = pending.Select(t => t.Id).ToArray();
+                    if (!manual && await db.GuestMailAttempts.AnyAsync(a => a.GuestId == ownerId
+                        && (a.Status == "unknown" || a.Status == "sending")
+                        && a.Attachments.Any(f => ticketIds.Contains(f.TicketId)), ct))
+                        throw new InvalidOperationException("Результат предыдущей отправки неизвестен.");
+                    var recipients = bundle.ToDictionary(x => x.Id);
+                    var files = pending.Select(t => new MailFile(
+                        InvitationFileName.Create(owner.Event.Name, recipients[t.GuestId].Name), "application/pdf", t.Data)).ToList();
                     await new GuestMailDelivery(db, mail).SendAsync(owner.Id, null, "tickets", owner.InvitationEmail!, $"Ваши приглашения — {owner.Event.Name}", "Вы успешно зарегистрированы. Приглашения приложены к письму.", "<p>Вы успешно зарегистрированы. Приглашения приложены к письму.</p>", files, ticketIds, ct);
-                    foreach (var guest in bundle) guest.TicketSentAt ??= DateTimeOffset.UtcNow;
+                    foreach (var ticket in pending) recipients[ticket.GuestId].TicketSentAt = DateTimeOffset.UtcNow;
                     Audit(owner, "invitation_tickets_sent", null, owner.Name, "PDF-приглашения переданы SMTP-серверу");
                     await db.SaveChangesAsync();
                 }
@@ -364,26 +374,62 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             return new(true, false, "Регистрация сохранена. Приглашения не удалось отправить по почте. Скачайте их или повторите отправку.", (await Bundle(owner)).Select(x => new InvitationTicket(x.Id, x.Name)).ToList());
         }
     }
+    private async Task PrepareTickets(List<Guest> bundle, CancellationToken ct)
+    {
+        if (bundle.Count == 0) return;
+        var style = await DefaultTicket(bundle[0].EventId);
+        var background = await db.Images.Where(x => x.Id == style.BackgroundImageId)
+            .Select(x => x.Data).SingleOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException("Подложка приглашения не найдена.");
+        style = style with { BackgroundSha256 = Convert.ToHexString(SHA256.HashData(background)) };
+        var snapshot = JsonSerializer.Serialize(style);
+        var ids = bundle.Select(x => x.Id).ToArray();
+        var current = await db.GuestTickets.Where(x => ids.Contains(x.GuestId) && x.IsCurrent)
+            .Select(x => new { x.Id, x.GuestId, x.TemplateSnapshot }).ToDictionaryAsync(x => x.GuestId, ct);
+        var replacements = new List<GuestTicket>();
+        foreach (var guest in bundle)
+        {
+            if (current.TryGetValue(guest.Id, out var saved) && saved.TemplateSnapshot == snapshot) continue;
+            var data = await renderer.RenderAsync(guest, style, BaseUrl(allowCurrentSite: true), ct, background);
+            replacements.Add(new GuestTicket { GuestId = guest.Id, TemplateSnapshot = snapshot,
+                Data = data, CreatedAt = DateTimeOffset.UtcNow });
+        }
+        if (replacements.Count == 0) return;
+        // The caller holds the event lock. Retire versions before inserting into the partial unique index.
+        var replaced = replacements.Select(x => x.GuestId).ToArray();
+        await db.GuestTickets.Where(x => replaced.Contains(x.GuestId) && x.IsCurrent)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCurrent, false), ct);
+        db.GuestTickets.AddRange(replacements);
+        await db.SaveChangesAsync(ct);
+    }
+
+    private IQueryable<GuestTicket> PendingTickets(Guest owner, List<Guest> bundle)
+    {
+        var ids = bundle.Select(x => x.Id).ToArray();
+        return db.GuestTickets.AsNoTracking().Where(t => ids.Contains(t.GuestId) && t.IsCurrent &&
+            !db.GuestMailAttempts.Any(a => a.GuestId == owner.Id && a.MailType == "tickets"
+                && a.RecipientEmail == owner.InvitationEmail && a.Status == "accepted"
+                && a.Attachments.Any(f => f.TicketId == t.Id)));
+    }
+
+    private async Task<bool> AllSent(Guest owner, List<Guest> bundle) =>
+        bundle.All(g => g.TicketSentAt.HasValue) && !await PendingTickets(owner, bundle).AnyAsync();
+
     private async Task<byte[]> Ticket(Guest guest, long? templateId, CancellationToken ct)
     {
         if (!IsApproved(guest) || guest.Status == "rejected") throw new InvalidOperationException("Согласование гостя отозвано.");
-        var saved = await db.GuestTickets.SingleOrDefaultAsync(x => x.GuestId == guest.Id && x.IsCurrent, ct);
-        if (saved is not null && templateId is null) return saved.Data;
-        TicketStyle style;
         if (templateId.HasValue)
         {
             var item = await db.TicketTemplates.AsNoTracking().SingleOrDefaultAsync(x => x.Id == templateId && x.EventId == guest.EventId, ct)
                 ?? throw new InvalidOperationException("Шаблон приглашения не найден.");
-            style = new(item.Id, item.BackgroundImageId, item.QrX, item.QrY, item.QrSize, item.QrRadius);
+            var style = new TicketStyle(item.Id, item.BackgroundImageId, item.QrX, item.QrY, item.QrSize, item.QrRadius);
+            return await renderer.RenderAsync(guest, style, BaseUrl(allowCurrentSite: true), ct);
         }
-        else style = guest.InvitationTicketSnapshot is null ? await DefaultTicket(guest.EventId) : JsonSerializer.Deserialize<TicketStyle>(guest.InvitationTicketSnapshot)!;
-        var bytes = await renderer.RenderAsync(guest, style, BaseUrl(allowCurrentSite: true), ct);
-        if (templateId is null)
-        {
-            if (saved is null) db.GuestTickets.Add(new GuestTicket { GuestId = guest.Id, TemplateSnapshot = JsonSerializer.Serialize(style), Data = bytes, CreatedAt = DateTimeOffset.UtcNow });
-            await db.SaveChangesAsync(ct);
-        }
-        return bytes;
+        var current = db.GuestTickets.Where(x => x.GuestId == guest.Id && x.IsCurrent).Select(x => x.Data);
+        var saved = await current.SingleOrDefaultAsync(ct);
+        if (saved is not null) return saved;
+        await PrepareTickets([guest], ct);
+        return await current.SingleAsync(ct);
     }
     public async Task<byte[]> GetPublicTicketAsync(string code, long guestId, CancellationToken ct = default)
     {

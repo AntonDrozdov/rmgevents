@@ -24,6 +24,7 @@ export const InvitationPage: React.FC<{ previewData?: InvitationPageData; previe
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<InvitationResponse | null>(null);
+  const [checked, setChecked] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   useEffect(() => {
     if (previewData) return;
@@ -33,7 +34,7 @@ export const InvitationPage: React.FC<{ previewData?: InvitationPageData; previe
   useEffect(() => {
     if (previewData) { setPage(previewData); setEmail(previewData.email ?? ""); setPhone(previewData.phone ?? ""); return; }
     let active = true;
-    setPage(null); setError(""); setResult(null); setConsent(false);
+    setPage(null); setChecked(false); setError(""); setResult(null); setConsent(false);
     if (!/^[a-fA-F0-9]{64}$/.test(personalCode)) { setError("Ссылка приглашения недействительна."); return; }
     void (async () => {
       try {
@@ -84,20 +85,20 @@ export const InvitationPage: React.FC<{ previewData?: InvitationPageData; previe
   const retry = async () => {
     if (busy) return;
     setBusy(true); setError("");
-    try { setResult(await apiClient.retryInvitationTickets(personalCode)); }
+    try { setResult(await apiClient.retryInvitationTickets(personalCode)); setChecked(true); }
     catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   };
   const sent = result?.ticketSent ?? page?.ticketSent ?? false;
   const tickets = result?.tickets ?? page?.tickets ?? [];
-  const downloadButtons = () => <div className="invitation-downloads">{tickets.map((ticket) => <button type="button" className="primary-button" key={ticket.guestId} disabled={busy} onClick={() => void download(ticket)}>Скачать приглашение — {ticket.name}</button>)}{!sent && <button type="button" className="secondary-button" disabled={busy} onClick={() => void retry()}>{busy ? "Отправляем…" : "Повторить отправку на почту"}</button>}</div>;
+  const downloadButtons = () => <div className="invitation-downloads">{tickets.map((ticket) => <button type="button" className="primary-button" key={ticket.guestId} disabled={busy} onClick={() => void download(ticket)}>Скачать приглашение — {ticket.name}</button>)}{!previewData && <button type="button" className="secondary-button" disabled={busy} onClick={() => void retry()}>{busy ? "Проверяем…" : sent ? "Проверить и отправить обновлённые билеты" : "Повторить отправку на почту"}</button>}</div>;
   const background = previewBackground ? `url(${previewBackground})` : page?.template.backgroundImageId ? `url(${apiClient.getImageUrl(page.template.backgroundImageId)})` : undefined;
   return <main className="invitation-public-page" style={{ backgroundImage: background }}><section className="invitation-public-card">
     {!page ? <><h1>{error || "Загружаем приглашение…"}</h1></> : <>
       {page.status === "invitation_declined" && <p className="public-guest-kicker">{page.eventName}</p>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {page.status === "invitation_declined" ? <><h1>Вы отказались от участия в мероприятии</h1>{acknowledged ? <p>Ответ сохранён. Вы можете закрыть эту страницу.</p> : <button type="button" className="primary-button" onClick={() => setAcknowledged(true)}>ОК</button>}</> : page.status === "invitation_accepted" ? <>
-        <InvitationHeading {...page.template} text="Вы успешно зарегистрированы" eventName={page.eventName} asHeading /><p style={{ textAlign: "center" }}>{sent ? "Приглашения высланы вам на почту. Вы также можете скачать их здесь." : result?.deliveryError || "Приглашения доступны для скачивания. Отправку на почту можно повторить."}</p>{downloadButtons()}
+        <InvitationHeading {...page.template} text="Вы успешно зарегистрированы" eventName={page.eventName} asHeading /><p style={{ textAlign: "center" }}>{sent && checked ? "Актуальные билеты уже отправлены. Повторно одинаковые файлы не отправляем." : sent ? "Приглашения высланы вам на почту. Вы также можете скачать их здесь." : result?.deliveryError || "Приглашения доступны для скачивания. Отправку на почту можно повторить."}</p>{downloadButtons()}
       </> : <>
         <InvitationHeading {...page.template} eventName={page.eventName} />
         <form className="form" onSubmit={accept}>
