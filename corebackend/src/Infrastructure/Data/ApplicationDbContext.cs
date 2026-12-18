@@ -6,6 +6,8 @@ namespace Infrastructure.Data;
 public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
     : DbContext(options)
 {
+    public DbSet<MailJob> MailJobs => Set<MailJob>();
+    public DbSet<PasswordMailAttempt> PasswordMailAttempts => Set<PasswordMailAttempt>();
     public DbSet<ImageEntity> Images => Set<ImageEntity>();
     public DbSet<Login> Logins => Set<Login>();
     public DbSet<PasswordSetupToken> PasswordSetupTokens => Set<PasswordSetupToken>();

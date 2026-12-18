@@ -7,7 +7,7 @@ export interface InvitationPreview {
   guests: Array<{ id: number; name: string; email: string | null; parentGuestId: number | null; delivery: "email" | "main_guest"; error: string | null }>;
   emailCount: number; companionCount: number;
 }
-export interface InvitationSendResult { sentCount: number; companionCount: number; errors: string[]; }
+export interface InvitationSendResult { total: number; queued: number; companionCount: number; jobIds?: number[]; skipped: { guestId: number; name: string; reason: string; message: string }[]; }
 export interface InvitationTicket { guestId: number; name: string; }
 export interface InvitationPageData {
   email?: string | null; phone?: string | null;
@@ -16,7 +16,7 @@ export interface InvitationPageData {
   consentDocumentId: number; ticketSent: boolean; tickets: InvitationTicket[];
   consentRequired?: boolean;
 }
-export interface InvitationResponse { registered: boolean; ticketSent: boolean; deliveryError: string | null; tickets: InvitationTicket[]; }
+export interface InvitationResponse { jobId?: number; registered: boolean; ticketSent: boolean; deliveryError: string | null; tickets: InvitationTicket[]; }
 export interface ConsentDocument { id: number; fileName: string; createdAt: string; }
 export interface GuestMailAttempt {
   initiatedByUserId?: number | null; initiatedByName?: string | null;

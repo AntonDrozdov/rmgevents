@@ -49,7 +49,7 @@ public sealed class UsersController(
             user.CreatedAt);
 
     private static PasswordSetupDeliveryDto MapPasswordSetup(Application.Services.PasswordSetupDelivery delivery) =>
-        new(delivery.Sent ? "sent" : "failed", delivery.RecipientEmail, delivery.Message);
+        new(delivery.JobId.HasValue ? "pending" : delivery.Sent ? "sent" : "failed", delivery.RecipientEmail, delivery.Message, delivery.JobId);
 
     [HttpGet]
     public async Task<ActionResult<List<UserDto>>> GetEventUsers(long eventId)
@@ -112,12 +112,11 @@ public sealed class UsersController(
                 request.OrganizationEmployeeId,
                 request.ExistingLoginId);
             
-            return Created(
-                $"/users/{result.User.Id}",
-                new CreateUserResponse(
+            var response = new CreateUserResponse(
                     MapUser(result.User),
                     result.AccountCreated,
-                    result.PasswordSetup is null ? null : MapPasswordSetup(result.PasswordSetup)));
+                    result.PasswordSetup is null ? null : MapPasswordSetup(result.PasswordSetup));
+            return result.PasswordSetup?.JobId != null ? Accepted(response) : Created($"/users/{result.User.Id}", response);
         }
         catch (InvalidOperationException ex)
         {
@@ -175,7 +174,7 @@ public sealed class UsersController(
         try
         {
             var delivery = await userService.SendPasswordSetupAsync(userId, eventId, loginId);
-            return Ok(new ResetPasswordResponse(MapPasswordSetup(delivery)));
+            return Accepted(new ResetPasswordResponse(MapPasswordSetup(delivery)));
         }
         catch (InvalidOperationException ex)
         {

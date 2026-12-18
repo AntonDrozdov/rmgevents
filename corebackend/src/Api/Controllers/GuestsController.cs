@@ -303,7 +303,8 @@ public sealed class GuestsController(IGuestService guestService) : ControllerBas
         {
             var existingGuest = await guestService.GetGuestAsync(guestId);
             if (existingGuest == null || existingGuest.EventId != eventId) return NotFound();
-            await guestService.InviteGuestAsync(guestId, loginId);
+            var jobId = await guestService.InviteGuestAsync(guestId, loginId);
+            if (jobId.HasValue) return Accepted(new { jobId, status = "pending" });
             var guest = await guestService.GetGuestAsync(guestId);
             return guest == null ? NotFound() : Ok(MapGuest(guest));
         }

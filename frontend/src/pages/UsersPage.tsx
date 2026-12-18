@@ -495,8 +495,8 @@ export const UsersPage: React.FC = () => {
         organizationEmployeeId: selectedOrganizationEmployeeId ?? undefined,
         existingLoginId: selectedSimilarUser?.loginId,
       });
-      if (result.passwordSetup?.status === "failed") {
-        setError(`Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку из списка сотрудников.`);
+      if (result.passwordSetup && result.passwordSetup.status !== "sent") {
+        setError(result.passwordSetup.message ? `Сотрудник создан. ${result.passwordSetup.message}` : `Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку из списка сотрудников.`);
       }
       setFormData(emptyForm(String(flatGroups[0]?.id ?? ""), String(roles[0]?.id ?? "")));
       setLoginManuallyEdited(false);
@@ -1258,8 +1258,8 @@ export const UsersPage: React.FC = () => {
                 Отправить сотруднику «{formatUserName(resetPasswordUser)}» ссылку для установки нового пароля?
               </p>
               <p className="muted">Текущий пароль перестанет действовать. Ссылка будет активна 24 часа.</p>
-              {passwordSetupDelivery?.status === "failed" && (
-                <div className="alert alert-error">Письмо на {passwordSetupDelivery.recipientEmail} не отправлено. Проверьте SMTP и повторите попытку.</div>
+              {passwordSetupDelivery && (
+                <div className="alert alert-error">{passwordSetupDelivery.message || "Письмо не отправлено. Повторите попытку."}</div>
               )}
               {resetPasswordError && <div className="alert alert-error">{resetPasswordError}</div>}
               <div className="modal-actions">

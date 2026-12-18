@@ -24,6 +24,9 @@ builder.Services.AddRateLimiter(options =>
         (context.Request.RouteValues["code"] is string code && code.Length == 64
             ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(code))) : "invalid"),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("mail-status", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     options.AddPolicy("password-setup", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
@@ -158,7 +161,6 @@ app.Use(async (context, next) =>
 });
 app.UseMiddleware<AssistantIdempotencyMiddleware>();
 app.UseAuthorization();
-app.UseRateLimiter();
 app.MapControllers();
 app.MapGet("/health", async (IDistributedCache cache, CancellationToken ct) =>
 {

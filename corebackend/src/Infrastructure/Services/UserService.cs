@@ -101,7 +101,7 @@ public sealed class UserService(
                     login.Id,
                     login.AccountEmail!,
                     "initial_setup",
-                    creatorLoginId)
+                    creatorLoginId, eventId: eventId)
                 : null;
 
             return new UserCreationResult(createdUser, accountCreated, passwordSetup);
@@ -331,14 +331,14 @@ public sealed class UserService(
             user.LoginId,
             accountEmail!,
             "password_reset",
-            actorLoginId);
+            actorLoginId, eventId: eventId);
         await eventLogService.AddAsync(
             eventId,
             actorLoginId,
-            delivery.Sent ? "password_setup_sent" : "password_setup_failed",
+            delivery.JobId.HasValue ? "password_setup_queued" : delivery.Sent ? "password_setup_sent" : "password_setup_failed",
             "User",
             user.Id,
-            delivery.Sent ? "Отправлена ссылка смены пароля" : "Не удалось отправить ссылку смены пароля",
+            delivery.JobId.HasValue ? "Письмо смены пароля поставлено в очередь" : delivery.Sent ? "Отправлена ссылка смены пароля" : "Не удалось отправить ссылку смены пароля",
             $"Сотрудник: {FormatUserName(user)}");
 
         return delivery;

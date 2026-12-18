@@ -27,9 +27,19 @@ public static class DependencyInjection
         services.AddScoped<PlacementService>();
         services.AddScoped<IEmailSender, SmtpEmailSender>();
         services.AddScoped<IPasswordHasher<Login>, PasswordHasher<Login>>();
-        services.AddScoped<IPasswordSetupService, PasswordSetupService>();
+        services.AddOptions<MailQueueOptions>().BindConfiguration("MailQueue")
+            .Validate(x => x.InteractiveTtlSeconds > 0 && x.BulkTtlSeconds > 0 && x.LeaseSeconds >= 10 &&
+                x.PollMs > 0 && x.BulkDelayMs >= 0 && x.CleanupBatchSize > 0 && x.PauseSeconds > 0 &&
+                x.CleanupHourMoscow is >= 0 and < 24 && x.RetryMinutes.All(m => m > 0)).ValidateOnStart();
+        services.AddScoped<MailQueue>();
+        services.AddSingleton<MailAvailability>();
+        services.AddHostedService<InteractiveMailWorker>();
+        services.AddHostedService<BulkMailWorker>();
+        services.AddScoped<PasswordSetupService>();
+        services.AddScoped<IPasswordSetupService>(sp => sp.GetRequiredService<PasswordSetupService>());
         services.AddScoped<ITicketRenderer, TicketRenderer>();
-        services.AddScoped<IInvitationService, InvitationService>();
+        services.AddScoped<InvitationService>();
+        services.AddScoped<IInvitationService>(sp => sp.GetRequiredService<InvitationService>());
         services.AddScoped<PlacementEditLockService>();
         
         services.AddScoped<IImageRepository, ImageRepository>();

@@ -85,15 +85,18 @@ await context.route("**/api/**", async (route) => {
     return json({ emailCount: recipients.filter(guest => guest.email).length, companionCount: recipients.filter(guest => !guest.email).length,
       guests: recipients.map(value => ({ ...value, delivery: value.email ? "email" : "main_guest", error: null })) });
   }
+  if (/^\/mail-queue\/\d+\/status$/.test(endpoint)) return json({ status: "completed" });
   if (endpoint === "/events/1/guests/invitations/send") {
     const selection = request.postDataJSON();
     if (observeResend && selection.guestIds.includes(2)) {
       await new Promise(resolve => { finishParallelSend = resolve; parallelSendStarted(); });
-      return json({ sentCount: 1, companionCount: 0, errors: [] });
+      return json({ total: 1, queued: 1, companionCount: 0, jobIds: [3], skipped: [] });
     }
     assert(selection.guestIds.includes(1)); assert.equal(selection.includeCompanions, sends === 0);
     if (observeResend) await new Promise(resolve => { finishResend = resolve; resendStarted(); });
-    sends++; guests.forEach((value) => { value.status = "invited"; }); return json({ sentCount: 2, companionCount: 1, errors: [] });
+    sends++; guests.forEach((value) => { value.status = "invited"; });
+    return json({ total: sends === 1 ? 3 : 1, queued: sends === 1 ? 2 : 1, companionCount: sends === 1 ? 1 : 0,
+      jobIds: sends === 1 ? [1, 2] : [4], skipped: [] });
   }
   if (endpoint === "/events/1/invitation-templates") {
     if (method === "POST") { const value = { ...request.postDataJSON(), id: templates.length + 1, eventId: 1, isDefault: true }; templates.push(value); return json(value); }
@@ -118,7 +121,8 @@ await context.route("**/api/**", async (route) => {
     const [, personalCode, action] = match; const status = publicCodes.get(personalCode) || "invited";
     const tickets = [{ guestId: 1, name: "Новое ФИО" }, { guestId: 3, name: "Сопровождающий без email" }];
     if (action === "") return json({ eventName: event.name, name: "Старое ФИО", email: "main@example.test", phone: "+79990000000", status, template, consentDocumentId: 1, consentRequired: !personalCode.startsWith("C"), ticketSent: true, tickets: status === "invitation_accepted" ? tickets : [] });
-    if (action === "/accept") { const body = request.postDataJSON(); assert.equal(body.name, "Новое ФИО"); assert.equal(body.consent, !personalCode.startsWith("C")); assert.equal(body.consentDocumentId, 1); assert.equal(body.email, personalCode.startsWith("C") ? "main@example.test" : "updated@example.test"); assert.equal(body.phone, personalCode.startsWith("C") ? "+79990000000" : "+79991234567"); acceptCount++; publicCodes.set(personalCode, "invitation_accepted"); return json({ registered: true, ticketSent: true, deliveryError: null, tickets }); }
+    if (action === "/accept") { const body = request.postDataJSON(); assert.equal(body.name, "Новое ФИО"); assert.equal(body.consent, !personalCode.startsWith("C")); assert.equal(body.consentDocumentId, 1); assert.equal(body.email, personalCode.startsWith("C") ? "main@example.test" : "updated@example.test"); assert.equal(body.phone, personalCode.startsWith("C") ? "+79990000000" : "+79991234567"); acceptCount++; publicCodes.set(personalCode, "invitation_accepted"); return json({ registered: true, jobId: 7, ticketSent: false, deliveryError: null, tickets }); }
+    if (action === "/mail/7") return json({ status: "completed" });
     if (action === "/decline") { declineCount++; publicCodes.set(personalCode, "invitation_declined"); return route.fulfill({ status: 204 }); }
     if (action.startsWith("/tickets/") || action === "/consent") return route.fulfill({ contentType: "application/pdf", body: Buffer.from("%PDF-1.4\n%%EOF") });
   }
@@ -158,7 +162,7 @@ try {
   await page.screenshot({ path: path.join(artifacts, "send-dialog.png"), fullPage: true });
   await sendDialog.getByRole("button", { name: "Отправить", exact: true }).click();
   await sendDialog.waitFor({ state: "hidden" }); assert.equal(sends, 1);
-  await page.locator(".guest-heading-notices").getByText(/Изменено:/).waitFor();
+  await page.locator(".guest-heading-notices").getByText(/Письмо отправлено/).waitFor();
   assert.equal(await page.locator(".guests-table-panel").evaluate(element => element.getBoundingClientRect().top), tablePanelTop);
   assert(!requests.some((request) => /\/guests\/\d+\/companions$/.test(request.endpoint)));
   console.log("PASS guest family selection, invitation explanation and a single send request");
@@ -234,7 +238,7 @@ try {
     return { fontSize: style.fontSize, fontWeight: style.fontWeight };
   });
   assert.deepEqual(headingStyle, { fontSize: "18px", fontWeight: "900" });
-  const similarGuests = createDialog.locator(".guest-identity-matches");
+  const similarGuests = createDialog.locator(".guest-similar-section");
   assert.equal(await similarGuests.innerText(), "Похожие гости");
   assert(await similarGuests.isVisible());
   const similarLayout = await similarGuests.evaluate(element => {
@@ -394,7 +398,7 @@ try {
   assert.equal(await success.locator(".template-email-event-name").innerText(), event.name);
   assert.equal(await success.locator(".template-email-event-name").evaluate(element => getComputedStyle(element).fontSize), "24px");
   assert.equal(acceptCount, 1); assert.equal(await success.getByRole("button", { name: /^Скачать приглашение/ }).count(), 2);
-  assert((await success.innerText()).includes("высланы вам на почту"));
+  await success.getByText(/высланы вам на почту/).waitFor();
   const invitationDownload = page.waitForEvent("download");
   await success.getByRole("button", { name: "Скачать приглашение — Новое ФИО", exact: true }).click();
   assert.equal((await invitationDownload).suggestedFilename(), "Встреча_RMG_Новое_ФИО.pdf");

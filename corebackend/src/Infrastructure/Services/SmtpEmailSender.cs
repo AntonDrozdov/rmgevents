@@ -7,9 +7,22 @@ using MimeKit;
 
 namespace Infrastructure.Services;
 
-public sealed class SmtpEmailSender(IConfiguration config) : IEmailSender
+public sealed class MailConnectionException(Exception inner, bool temporary)
+    : Exception("SMTP connection failed", inner)
 {
-    private bool connectionUnavailable;
+    public bool Temporary => temporary;
+}
+
+public sealed class SmtpEmailSender(IConfiguration config, bool reuse = false) : IEmailSender, IAsyncDisposable
+{
+    private SmtpClient? client;
+    public async ValueTask DisposeAsync()
+    {
+        if (client == null) return;
+        try { if (client.IsConnected) await client.DisconnectAsync(true); }
+        catch (Exception ex) when (ex is IOException or MailKit.ProtocolException or OperationCanceledException) { }
+        finally { client.Dispose(); client = null; }
+    }
     public void ValidateConfiguration()
     {
         if (string.IsNullOrWhiteSpace(config["Smtp:Host"]) || !InvitationService.ValidEmail(config["Smtp:FromAddress"])
@@ -20,7 +33,6 @@ public sealed class SmtpEmailSender(IConfiguration config) : IEmailSender
     public async Task SendAsync(string email, string subject, string text, string html, IReadOnlyList<MailFile> files, CancellationToken ct = default)
     {
         ValidateConfiguration();
-        if (connectionUnavailable) throw new InvalidOperationException("SMTP-соединение недоступно. Проверьте настройки и повторите отправку.");
         using var message = new MimeMessage();
         message.From.Add(new MailboxAddress(config["Smtp:FromName"] ?? "RMG", config["Smtp:FromAddress"]!));
         message.To.Add(MailboxAddress.Parse(email));
@@ -34,23 +46,34 @@ public sealed class SmtpEmailSender(IConfiguration config) : IEmailSender
             if (file.ContentId is not null) part.ContentId = file.ContentId;
         }
         message.Body = body.ToMessageBody();
-        using var smtp = new SmtpClient { Timeout = 30000 };
+        var smtp = client ??= new SmtpClient { Timeout = 30000 };
         var security = Enum.Parse<SecureSocketOptions>(config["Smtp:Security"]!);
         try
         {
-            await smtp.ConnectAsync(config["Smtp:Host"]!, int.Parse(config["Smtp:Port"]!), security, ct);
-            if (!string.IsNullOrWhiteSpace(config["Smtp:Username"]))
-                await smtp.AuthenticateAsync(config["Smtp:Username"]!, config["Smtp:Password"] ?? "", ct);
+            if (smtp.IsConnected)
+            {
+                try { await smtp.NoOpAsync(ct); }
+                catch (Exception ex) when (ex is IOException or MailKit.ProtocolException)
+                {
+                    smtp.Dispose();
+                    smtp = client = new SmtpClient { Timeout = 30000 };
+                }
+            }
+            if (!smtp.IsConnected)
+            {
+                await smtp.ConnectAsync(config["Smtp:Host"]!, int.Parse(config["Smtp:Port"]!), security, ct);
+                if (!string.IsNullOrWhiteSpace(config["Smtp:Username"]))
+                    await smtp.AuthenticateAsync(config["Smtp:Username"]!, config["Smtp:Password"] ?? "", ct);
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            // Do not repeat a 30-second connection/auth timeout for every guest in this request.
-            connectionUnavailable = true;
-            throw;
+            smtp.Dispose(); client = null;
+            throw new MailConnectionException(ex, ex is not AuthenticationException &&
+                (ex is not SmtpCommandException command || (int)command.StatusCode < 500));
         }
-        await smtp.SendAsync(message, ct);
-        // A failed QUIT must not report a queued message as an unsuccessful send.
-        try { await smtp.DisconnectAsync(true, ct); }
-        catch (Exception ex) when (ex is IOException or MailKit.ProtocolException) { }
+        try { await smtp.SendAsync(message, ct); }
+        catch { smtp.Dispose(); client = null; throw; }
+        finally { if (!reuse) await DisposeAsync(); }
     }
 }

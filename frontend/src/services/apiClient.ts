@@ -428,8 +428,33 @@ class ApiClient {
   async previewInvitations(eventId: string, selection: GuestBulkSelectionRequest): Promise<InvitationPreview> {
     return (await this.client.post(`/events/${eventId}/guests/invitations/preview`, selection)).data;
   }
-  async sendInvitations(eventId: string, selection: GuestBulkSelectionRequest): Promise<InvitationSendResult> {
-    return (await this.client.post(`/events/${eventId}/guests/invitations/send`, selection, { timeout: 0 })).data;
+  async waitForMail(jobId: number, code?: string) {
+    const path = code ? `/public/invitations/${encodeURIComponent(code)}/mail/${jobId}` : `/mail-queue/${jobId}/status`;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      try {
+        const { data } = await this.client.get<{ status: string; message?: string }>(path, { timeout: Math.max(1, deadline - Date.now()) });
+        switch (data.status) {
+          case "completed": return { status: "sent" as const, message: "Письмо отправлено." };
+          case "unknown": return { status: "unknown" as const, message: "Письмо могло быть отправлено. Повтор может привести к дублю." };
+          case "cancelled":
+          case "failed": return { status: "failed" as const, message: data.message || "Не удалось отправить письмо." };
+        }
+      } catch {
+        return { status: "unknown" as const, message: "Не удалось проверить результат. Письмо могло быть отправлено." };
+      }
+    }
+    return { status: "pending" as const, message: "Отправка ещё выполняется. Проверьте результат позже." };
+  }
+
+  private async passwordDelivery(delivery: PasswordSetupDeliveryDto) {
+    if (!delivery.jobId) return delivery;
+    return { ...delivery, ...await this.waitForMail(delivery.jobId) };
+  }
+
+  async sendInvitations(eventId: string, selection: GuestBulkSelectionRequest, bulk: boolean): Promise<InvitationSendResult> {
+    return (await this.client.post(`/events/${eventId}/guests/invitations/send`, selection, { params: { bulk }, timeout: 0 })).data;
   }
   async downloadGuestInvitation(eventId: string, guestId: number, templateId?: number): Promise<Blob> {
     return (await this.client.get(`/events/${eventId}/guests/${guestId}/ticket`, { params: { templateId }, responseType: "blob" })).data;
@@ -529,8 +554,12 @@ class ApiClient {
   }
 
   async inviteGuest(eventId: string | number, guestId: number): Promise<GuestDto> {
-    const response = await this.client.post<GuestDto>(`/events/${eventId}/guests/${guestId}/invite`);
-    return response.data;
+    const response = await this.client.post<{ jobId?: number }>(`/events/${eventId}/guests/${guestId}/invite`);
+    if (response.data.jobId) {
+      const result = await this.waitForMail(response.data.jobId);
+      if (result.status !== "sent") throw new Error(result.message);
+    }
+    return this.getGuest(String(eventId), guestId);
   }
 
   async submitGuestForReview(eventId: string | number, guestId: number): Promise<GuestDto> {
@@ -562,6 +591,7 @@ class ApiClient {
 
   async createUser(eventId: string | number, request: CreateUserRequest): Promise<CreateUserResponse> {
     const response = await this.client.post<CreateUserResponse>(`/events/${eventId}/users`, request);
+    if (response.data.passwordSetup) response.data.passwordSetup = await this.passwordDelivery(response.data.passwordSetup);
     return response.data;
   }
 
@@ -577,7 +607,7 @@ class ApiClient {
     const response = await this.client.post<{ passwordSetup: PasswordSetupDeliveryDto }>(
       `/events/${eventId}/users/${userId}/password-setup-email`
     );
-    return response.data.passwordSetup;
+    return this.passwordDelivery(response.data.passwordSetup);
   }
 
   async validatePasswordSetup(token: string): Promise<PasswordSetupValidationResponse> {

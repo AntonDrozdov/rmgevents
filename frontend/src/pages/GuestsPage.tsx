@@ -304,7 +304,7 @@ export const GuestsPage: React.FC = () => {
   const [deleteGuest, setDeleteGuest] = useState<GuestDto | null>(null);
   const [qrGuest, setQrGuest] = useState<GuestDto | null>(null);
   const [ticketGuest, setTicketGuest] = useState<GuestDto | null>(null);
-  const [invitationDialog, setInvitationDialog] = useState<{ selection: GuestBulkSelectionRequest; preview: InvitationPreview } | null>(null);
+  const [invitationDialog, setInvitationDialog] = useState<{ selection: GuestBulkSelectionRequest; preview: InvitationPreview; bulk: boolean } | null>(null);
   const invitationRequests = useRef(new Set<number>());
   const statusRequests = useRef(new Set<number>());
   const [pendingStatusIds, setPendingStatusIds] = useState(new Set<number>());
@@ -356,6 +356,7 @@ export const GuestsPage: React.FC = () => {
   const [excludedGuestIds, setExcludedGuestIds] = useState<Set<number>>(new Set());
   const selectionGuestParents = useRef(new Map<number, number>());
   const [bulkSummary, setBulkSummary] = useState<GuestBulkSummaryDto | null>(null);
+  const [mailNotice, setMailNotice] = useState("");
   const [bulkResult, setBulkResult] = useState<GuestBulkActionResultDto | null>(null);
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkActionToConfirm, setBulkActionToConfirm] = useState<GuestBulkActionOptionDto | null>(null);
@@ -1453,7 +1454,7 @@ export const GuestsPage: React.FC = () => {
     }
   };
 
-  const deliverInvitations = async (selection: GuestBulkSelectionRequest, preview: InvitationPreview) => {
+  const deliverInvitations = async (selection: GuestBulkSelectionRequest, preview: InvitationPreview, bulk: boolean) => {
     const recipientIds = preview.guests.map(guest => guest.id);
     if (recipientIds.some(id => invitationRequests.current.has(id)))
       throw new Error("Для одного из выбранных гостей уже отправляется приглашение.");
@@ -1463,11 +1464,18 @@ export const GuestsPage: React.FC = () => {
     setPendingStatusIds(new Set(statusRequests.current));
     clearGuestSelection();
     try {
-      const result = await apiClient.sendInvitations(eventId, selection);
+      setMailNotice("");
+      const result = await apiClient.sendInvitations(eventId, selection, bulk);
+      const skipped = result.skipped.map(item => [item.name, item.message].filter(Boolean).join(" — "));
+      let summary = `В очереди писем: ${result.queued}. Сопровождающих: ${result.companionCount}. Пропущено: ${skipped.length}.`;
+      if (!bulk && result.jobIds?.length) {
+        setMailNotice("Отправляем…");
+        const outcomes = await Promise.all(result.jobIds.map(id => apiClient.waitForMail(id)));
+        summary = outcomes.map(x => x.message).join(" ");
+      }
+      setMailNotice([summary, ...skipped].join(" "));
       resources.invalidateGuests();
       await loadData(true);
-      setBulkResult({ selectedCount: preview.guests.length, changedCount: result.sentCount + result.companionCount,
-        skippedCount: preview.guests.length - result.sentCount - result.companionCount, reasons: result.errors.map(reason => ({ reason, count: 1 })) });
     } finally {
       recipientIds.forEach(id => invitationRequests.current.delete(id));
       addedPendingIds.forEach(id => statusRequests.current.delete(id));
@@ -1475,15 +1483,15 @@ export const GuestsPage: React.FC = () => {
     }
   };
 
-  const prepareInvitations = async (selection: GuestBulkSelectionRequest) => {
+  const prepareInvitations = async (selection: GuestBulkSelectionRequest, bulk = false) => {
     setError("");
     try {
       const preview = await apiClient.previewInvitations(eventId, selection);
       const selectedGuests = await Promise.all(preview.guests.map(item =>
         visibleGuests.find(({ guest }) => guest.id === item.id)?.guest ?? apiClient.getGuest(eventId, item.id)));
       const hasCompanions = selectedGuests.some(guest => guest.companionCount > 0 || guest.parentGuestId != null);
-      if (hasCompanions) setInvitationDialog({ selection, preview });
-      else if (preview.emailCount > 0) await deliverInvitations(selection, preview);
+      if (hasCompanions) setInvitationDialog({ selection, preview, bulk });
+      else if (bulk || preview.emailCount > 0) await deliverInvitations(selection, preview, bulk);
       else setError(preview.guests.map(guest => guest.error).filter(Boolean).join(" · ") || "Нет гостей для отправки приглашений.");
     }
     catch (err) { setError(axios.isAxiosError(err) ? err.response?.data?.message || "Не удалось подготовить приглашения." : "Не удалось подготовить приглашения."); }
@@ -1504,7 +1512,7 @@ export const GuestsPage: React.FC = () => {
     const sending = invitationDialog;
     setInvitationDialog(null); setError("");
     try {
-      await deliverInvitations(sending.selection, sending.preview);
+      await deliverInvitations(sending.selection, sending.preview, sending.bulk);
     } catch (err) { setError(axios.isAxiosError(err) ? err.response?.data?.message || "Не удалось отправить приглашения." : "Не удалось отправить приглашения."); }
   };
 
@@ -1613,7 +1621,7 @@ export const GuestsPage: React.FC = () => {
   };
 
   const executeBulkAction = async (action: string) => {
-    if (action === "invite") { setBulkActionToConfirm(null); await prepareInvitations(bulkSelection); return; }
+    if (action === "invite") { setBulkActionToConfirm(null); await prepareInvitations(bulkSelection, true); return; }
     setBulkLoading(true);
     setBulkResult(null);
     setError("");
@@ -1719,6 +1727,8 @@ export const GuestsPage: React.FC = () => {
       </div>
     )}
     {isArchived && <div className="alert alert-info">Мероприятие завершено. Просмотр и поиск доступны, изменения — только после возврата в активные.</div>}
+      {mailNotice && <div role="status" className="alert alert-info guest-result-notice"><div>{mailNotice}</div>
+        <button type="button" className="icon-button guest-result-dismiss" aria-label="Закрыть уведомление" onClick={() => setMailNotice("")}>×</button></div>}
       {bulkResult && <div className={`alert guest-result-notice ${bulkResult.skippedCount > 0 ? "alert-info" : "alert-success"}`}>
         <div>Изменено: {bulkResult.changedCount}. Пропущено: {bulkResult.skippedCount}.
         {bulkResult.reasons.length > 0 && <span className="bulk-result-reasons">{bulkResult.reasons.map((reason) => `${reason.reason}: ${reason.count}`).join("; ")}</span>}

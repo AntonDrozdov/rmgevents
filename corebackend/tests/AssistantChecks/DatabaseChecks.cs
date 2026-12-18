@@ -434,6 +434,7 @@ public static class DatabaseChecks
             await DenyGuestChange(() => lifecycle.CreateGuestWithCompanionsAsync(1, 1, "Over-limit creation-tab guest", null, null, 2, 1, [], tooManyCompanions),
                 "combined creation enforces the 50 companion limit");
             await InvitationChecks.Run(db, check);
+            await MailQueueChecks.Run(db, check);
             await GuestStorageChecks.Run(db, check);
         }
         finally { await db.Database.EnsureDeletedAsync(); }

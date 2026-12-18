@@ -49,7 +49,7 @@ public sealed record CreateUserRequest(
 public sealed record PasswordSetupDeliveryDto(
     string Status,
     string RecipientEmail,
-    string? Message);
+    string? Message, long? JobId = null);
 
 public sealed record CreateUserResponse(
     UserDto User,

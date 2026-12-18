@@ -281,7 +281,8 @@ export interface UserDto {
 }
 
 export interface PasswordSetupDeliveryDto {
-  status: "sent" | "failed";
+  status: "sent" | "failed" | "pending" | "unknown";
+  jobId?: number;
   recipientEmail: string;
   message?: string | null;
 }

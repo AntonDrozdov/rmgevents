@@ -152,8 +152,9 @@ public sealed class GuestService(
             if (db is null) throw new InvalidOperationException("Справочник гостей недоступен.");
             guest.Person = await new GuestDirectoryService(db, permissionService).Resolve(eventId, loginId, personId.Value);
             guest.PersonId = guest.Person.Id;
-            guest.Person.Email = email;
-            guest.Person.Phone = phone;
+            // An omitted address on a new participation must not revoke existing invitations.
+            if (email != null) guest.Person.Email = email;
+            if (phone != null) guest.Person.Phone = phone;
         }
         else if (nameParts is not null)
         {
@@ -542,13 +543,14 @@ public sealed class GuestService(
         return true;
     });
 
-    public async Task InviteGuestAsync(long guestId, long inviterLoginId)
+    public async Task<long?> InviteGuestAsync(long guestId, long inviterLoginId)
     {
         if (invitations is null) throw new InvalidOperationException("Сервис отправки приглашений не настроен.");
         var guest = await guestRepository.GetByIdAsync(guestId) ?? throw new InvalidOperationException("Guest not found");
         var selection = new Application.Repositories.GuestSelection(false, [guestId], [], null, [], false, [], [], [], [], false);
         var result = await invitations.SendAsync(guest.EventId, inviterLoginId, selection);
         if (result.Errors.Count > 0) throw new InvalidOperationException(string.Join("; ", result.Errors));
+        return result.JobIds.Cast<long?>().FirstOrDefault();
     }
     public Task RestoreGuestToSavedAsync(long guestId, long loginId) => placements.GuestTransaction(guestId, async () =>
     {
@@ -796,7 +798,7 @@ public sealed class GuestService(
         if (action == "invite")
         {
             if (invitations is null) throw new InvalidOperationException("Сервис отправки приглашений не настроен.");
-            var delivery = await invitations.SendAsync(eventId, loginId, normalized);
+            var delivery = await invitations.SendAsync(eventId, loginId, normalized, bulk: true);
             return new GuestBulkActionResult(guests.Count, delivery.SentCount + delivery.CompanionCount,
                 guests.Count - delivery.SentCount - delivery.CompanionCount, delivery.Errors.Select(error => new GuestBulkSkipReason(error, 1)).ToList());
         }

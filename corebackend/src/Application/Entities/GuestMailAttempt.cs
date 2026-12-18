@@ -3,6 +3,7 @@ namespace Application.Entities;
 public sealed class GuestMailAttempt
 {
     public long Id { get; set; }
+    public long? MailQueueId { get; set; }
     public long GuestId { get; set; }
     public string MailType { get; set; } = "invitation";
     public string RecipientEmail { get; set; } = "";

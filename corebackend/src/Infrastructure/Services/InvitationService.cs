@@ -14,9 +14,9 @@ using Microsoft.AspNetCore.Http;
 
 namespace Infrastructure.Services;
 
-public sealed class InvitationService(ApplicationDbContext db, PlacementService placements, IGuestRepository guests,
+public sealed partial class InvitationService(ApplicationDbContext db, PlacementService placements, IGuestRepository guests,
     IPermissionService permissions, IEventStateGuard guard, IEmailSender mail, ITicketRenderer renderer,
-    IConfiguration config, ILogger<InvitationService> logger, IHttpContextAccessor? httpContext = null) : IInvitationService
+    IConfiguration config, ILogger<InvitationService> logger, IHttpContextAccessor? httpContext = null, MailQueue? queue = null) : IInvitationService
 {
     private sealed record PageSnapshot(InvitationTemplate Template, long ConsentDocumentId);
     public static bool IsApproved(Guest guest) => guest.ManagerApproved || guest.Status is "approved" or "invited";
@@ -105,7 +105,10 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                 string.IsNullOrWhiteSpace(guest.Email) ? "main_guest" : "email", await Error(guest, loginId, ids)));
         return new(rows, rows.Count(x => x.Error is null && x.Delivery == "email"), rows.Count(x => x.Error is null && x.Delivery == "main_guest"));
     }
-    public async Task<InvitationSendResult> SendAsync(long eventId, long loginId, GuestSelection selection, CancellationToken ct = default)
+    public Task<InvitationSendResult> SendAsync(long eventId, long loginId, GuestSelection selection, CancellationToken ct = default, bool bulk = false)
+        => SendCore(eventId, loginId, selection, ct, bulk, null);
+
+    private async Task<InvitationSendResult> SendCore(long eventId, long loginId, GuestSelection selection, CancellationToken ct, bool bulk, MailExecution? execution)
     {
         await CheckAccess(eventId, loginId);
         mail.ValidateConfiguration(); var baseUrl = BaseUrl();
@@ -120,35 +123,43 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         var ids = selected.Select(x => x.Id).ToHashSet();
         var errors = new List<string>(); var sent = 0; var attached = 0;
         var actor = await db.Users.Include(x => x.Role).SingleAsync(x => x.LoginId == loginId && x.EventId == eventId);
+        if (queue != null && execution == null) return await QueueInvitations(selected, actor, bulk, ct);
+        if (execution != null)
+            selected = selected.Where(x => x.Id == execution.Job.EventGuestId ||
+                (x.ParentGuestId == execution.Job.EventGuestId && string.IsNullOrWhiteSpace(x.Email))).ToList();
         var eventName = await db.Events.Where(x => x.Id == eventId).Select(x => x.Name).SingleAsync();
         foreach (var selectedGuest in selected.Where(x => !string.IsNullOrWhiteSpace(x.Email)))
         {
             try
             {
+                await CheckAccess(eventId, loginId);
+                var guest = await db.Guests.SingleAsync(x => x.Id == selectedGuest.Id);
+                var error = await Error(guest, loginId, ids);
+                if (error is not null) throw new InvalidOperationException(error);
+                var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                var url = $"{baseUrl}/approve/{code}";
+                var text = emailTemplate.Text.Replace("{eventName}", eventName);
+                var files = new List<MailFile>();
+                var background = "";
+                if (emailTemplate.BackgroundImageId.HasValue)
+                {
+                    var image = await db.Images.AsNoTracking().SingleAsync(x => x.Id == emailTemplate.BackgroundImageId);
+                    files.Add(new(image.FileName, image.ContentType, image.Data, "invitation-background"));
+                    background = "background-image:url('cid:invitation-background');background-size:cover;background-position:center;";
+                }
+                var textParts = emailTemplate.Text.Split("{eventName}", 2, StringSplitOptions.None);
+                var introduction = textParts[0].TrimEnd(' ', '\r', '\n', '«', '“', '"');
+                var conclusion = textParts.Length > 1 ? textParts[1].TrimStart(' ', '\r', '\n', '»', '”', '"').Replace("{eventName}", eventName) : "";
+                var headingHtml = $"<div style=\"font-size:{Math.Min(emailTemplate.FontSize, 24)}px;white-space:pre-line\">{WebUtility.HtmlEncode(introduction).Replace("\n", "<br>")}</div><div style=\"margin-top:12px;font-size:{Math.Max(emailTemplate.FontSize * 1.2, 24)}px;font-weight:1000;text-shadow:.4px 0 currentColor,-.4px 0 currentColor\">{WebUtility.HtmlEncode(eventName)}</div>";
+                if (!string.IsNullOrEmpty(conclusion)) headingHtml += $"<div style=\"margin-top:12px\">{WebUtility.HtmlEncode(conclusion).Replace("\n", "<br>")}</div>";
+                var html = $"<html><body style=\"font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,&#39;Segoe UI&#39;,sans-serif\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"720\" height=\"640\" align=\"center\" style=\"width:100%;max-width:720px;height:640px;margin:auto;{background}\"><tr><td align=\"center\" valign=\"middle\" style=\"padding:40px\"><div style=\"padding:48px;border-radius:20px;background:rgba(255,255,255,.97);box-shadow:0 16px 60px #15264124;text-align:center;color:{emailTemplate.TextColor};font-size:{emailTemplate.FontSize}px;line-height:1.5;overflow-wrap:anywhere\">{headingHtml}<p style=\"text-align:center;margin:20px 0 0\"><a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#292962;color:white;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url)}\">Принять</a> <a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#eee;color:#222;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url + "?action=decline")}\">Отклонить</a></p></div></td></tr></table></body></html>";
+                if (execution != null && guest.Email!.Trim() != execution.Job.RecipientEmail)
+                    throw new InvalidOperationException("Email изменён.");
+                await new GuestMailDelivery(db, mail, execution).SendAsync(guest.Id, actor.Id, "invitation", guest.Email!.Trim(), $"Приглашение на мероприятие «{eventName}»", $"{text}\nПринять: {url}\nОтклонить: {url}?action=decline", html, files, [], ct);
                 var didSend = await placements.GuestTransaction(selectedGuest.Id, async () =>
                 {
-                    await CheckAccess(eventId, loginId);
-                    var guest = await db.Guests.SingleAsync(x => x.Id == selectedGuest.Id);
-                    var error = await Error(guest, loginId, ids);
-                    if (error is not null) throw new InvalidOperationException(error);
-                    var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                    var url = $"{baseUrl}/approve/{code}";
-                    var text = emailTemplate.Text.Replace("{eventName}", eventName);
-                    var files = new List<MailFile>();
-                    var background = "";
-                    if (emailTemplate.BackgroundImageId.HasValue)
-                    {
-                        var image = await db.Images.AsNoTracking().SingleAsync(x => x.Id == emailTemplate.BackgroundImageId);
-                        files.Add(new(image.FileName, image.ContentType, image.Data, "invitation-background"));
-                        background = "background-image:url('cid:invitation-background');background-size:cover;background-position:center;";
-                    }
-                    var textParts = emailTemplate.Text.Split("{eventName}", 2, StringSplitOptions.None);
-                    var introduction = textParts[0].TrimEnd(' ', '\r', '\n', '«', '“', '"');
-                    var conclusion = textParts.Length > 1 ? textParts[1].TrimStart(' ', '\r', '\n', '»', '”', '"').Replace("{eventName}", eventName) : "";
-                    var headingHtml = $"<div style=\"font-size:{Math.Min(emailTemplate.FontSize, 24)}px;white-space:pre-line\">{WebUtility.HtmlEncode(introduction).Replace("\n", "<br>")}</div><div style=\"margin-top:12px;font-size:{Math.Max(emailTemplate.FontSize * 1.2, 24)}px;font-weight:1000;text-shadow:.4px 0 currentColor,-.4px 0 currentColor\">{WebUtility.HtmlEncode(eventName)}</div>";
-                    if (!string.IsNullOrEmpty(conclusion)) headingHtml += $"<div style=\"margin-top:12px\">{WebUtility.HtmlEncode(conclusion).Replace("\n", "<br>")}</div>";
-                    var html = $"<html><body style=\"font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,&#39;Segoe UI&#39;,sans-serif\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"720\" height=\"640\" align=\"center\" style=\"width:100%;max-width:720px;height:640px;margin:auto;{background}\"><tr><td align=\"center\" valign=\"middle\" style=\"padding:40px\"><div style=\"padding:48px;border-radius:20px;background:rgba(255,255,255,.97);box-shadow:0 16px 60px #15264124;text-align:center;color:{emailTemplate.TextColor};font-size:{emailTemplate.FontSize}px;line-height:1.5;overflow-wrap:anywhere\">{headingHtml}<p style=\"text-align:center;margin:20px 0 0\"><a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#292962;color:white;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url)}\">Принять</a> <a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#eee;color:#222;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url + "?action=decline")}\">Отклонить</a></p></div></td></tr></table></body></html>";
-                    await new GuestMailDelivery(db, mail).SendAsync(guest.Id, actor.Id, "invitation", guest.Email!.Trim(), $"Приглашение на мероприятие «{eventName}»", $"{text}\nПринять: {url}\nОтклонить: {url}?action=decline", html, files, [], ct);
+                    if (await Error(guest, loginId, ids) != null || (execution != null && guest.Email?.Trim() != execution.Job.RecipientEmail))
+                        throw new InvalidOperationException("Данные гостя изменились во время отправки.");
                     if (!guest.ParentGuestId.HasValue && guest.Status != "invited")
                     {
                         var previousFamily = await db.Guests.Where(x => x.ParentGuestId == guest.Id && x.DeliveryOwnerGuestId == guest.Id).ToListAsync();
@@ -169,35 +180,38 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                     guest.Status = "invited"; guest.ManagerApproved = true;
                     await db.GuestTickets.Where(x => x.GuestId == guest.Id && x.IsCurrent).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCurrent, false));
                     Audit(guest, "invited", actor.Id, actor.Name + " " + actor.Surname, "Письмо-приглашение передано SMTP-серверу");
-                    await db.SaveChangesAsync(); return true;
+                    await db.SaveChangesAsync();
+                    if (execution != null)
+                    {
+                        foreach (var child in selected.Where(x => x.ParentGuestId == guest.Id && string.IsNullOrWhiteSpace(x.Email)))
+                        {
+                            try { await AttachCompanion(child.Id, actor, ids, ct, guest.Id); }
+                            catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException)
+                            { logger.LogWarning("Companion {GuestId} is no longer eligible", child.Id); }
+                        }
+                        await execution.Complete();
+                    }
+                    return true;
                 });
                 if (didSend) sent++;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (execution == null && ex is not OperationCanceledException)
             {
                 logger.LogWarning("Invitation delivery failed for guest {GuestId}: {ErrorType}", selectedGuest.Id, ex.GetType().Name);
                 errors.Add($"{selectedGuest.Name}: письмо не отправлено. {SafeError(ex)}");
                 db.ChangeTracker.Clear();
             }
         }
+        if (execution != null)
+        {
+            if (sent == 0) throw new InvalidOperationException("Гость недоступен.");
+            return new(sent, attached, errors);
+        }
         foreach (var selectedGuest in selected.Where(x => string.IsNullOrWhiteSpace(x.Email)))
         {
             try
             {
-                await placements.GuestTransaction(selectedGuest.Id, async () =>
-                {
-                    await CheckAccess(eventId, loginId);
-                    var guest = await db.Guests.SingleAsync(x => x.Id == selectedGuest.Id);
-                    var error = await Error(guest, loginId, ids);
-                    if (error is not null) throw new InvalidOperationException(error);
-                    var parent = await db.Guests.SingleAsync(x => x.Id == guest.ParentGuestId);
-                    if (parent.Status is not ("invited" or "invitation_accepted")) throw new InvalidOperationException("Письмо основному гостю не отправлено");
-                    guest.DeliveryOwnerGuestId = parent.Id; guest.InvitationTicketSnapshot = parent.InvitationTicketSnapshot ?? JsonSerializer.Serialize(ticket);
-                    guest.Status = "invited"; guest.ManagerApproved = true; guest.InvitationSentAt = DateTimeOffset.UtcNow; guest.TicketSentAt = null;
-                    await db.GuestTickets.Where(x => x.GuestId == guest.Id && x.IsCurrent).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCurrent, false));
-                    Audit(guest, "invited", actor.Id, actor.Name + " " + actor.Surname, "Приглашение будет передано основному гостю");
-                    await db.SaveChangesAsync(); return true;
-                });
+                await AttachCompanion(selectedGuest.Id, actor, ids, ct);
                 attached++;
             }
             catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException)
@@ -211,6 +225,25 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             if (result.DeliveryError is not null) errors.Add(result.DeliveryError);
         }
         return new(sent, attached, errors);
+    }
+    private async Task AttachCompanion(long childId, User actor, HashSet<long> ids, CancellationToken ct, long? expectedOwner = null)
+    {
+        await placements.GuestTransaction(childId, async () =>
+        {
+            await CheckAccess(actor.EventId, actor.LoginId);
+            var guest = await db.Guests.SingleAsync(x => x.Id == childId);
+            if (!string.IsNullOrWhiteSpace(guest.Email) || guest.EventId != actor.EventId || (expectedOwner.HasValue && guest.ParentGuestId != expectedOwner))
+                throw new InvalidOperationException("Состав сопровождающих изменился.");
+            var error = await Error(guest, actor.LoginId, ids);
+            if (error is not null) throw new InvalidOperationException(error);
+            var parent = await db.Guests.SingleAsync(x => x.Id == guest.ParentGuestId);
+            if (parent.Status is not ("invited" or "invitation_accepted")) throw new InvalidOperationException("Письмо основному гостю не отправлено");
+            guest.DeliveryOwnerGuestId = parent.Id; guest.InvitationTicketSnapshot = parent.InvitationTicketSnapshot ?? JsonSerializer.Serialize(await DefaultTicket(actor.EventId));
+            guest.Status = "invited"; guest.ManagerApproved = true; guest.InvitationSentAt = DateTimeOffset.UtcNow; guest.TicketSentAt = null;
+            await db.GuestTickets.Where(x => x.GuestId == guest.Id && x.IsCurrent).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCurrent, false));
+            Audit(guest, "invited", actor.Id, actor.Name + " " + actor.Surname, "Приглашение будет передано основному гостю");
+            await db.SaveChangesAsync(); return true;
+        });
     }
     private static string SafeError(Exception ex) => ex is InvalidOperationException ? ex.Message : "Проверьте SMTP-настройки и повторите отправку.";
     private async Task<TicketStyle> DefaultTicket(long eventId)
@@ -271,6 +304,7 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             name = person.Name;
         }
         name = ValidateName(name); var found = await Resolve(code); var created = false;
+        InvitationResponse? queued = null;
         await placements.GuestTransaction(found.Id, async () =>
         {
             var guest = await Resolve(code);
@@ -298,8 +332,11 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             Audit(guest, "invitation_accepted", null, name, "Гость принял приглашение и дал согласие на обработку персональных данных");
             // Commit the complete downloadable bundle together with registration, before SMTP.
             await PrepareTickets(await Bundle(guest), ct);
-            await db.SaveChangesAsync(); created = true; return true;
+            await db.SaveChangesAsync();
+            if (queue != null) queued = await QueueTickets(guest, ct);
+            created = true; return true;
         });
+        if (queued != null) return queued;
         if (created) return await DeliverTickets(found.Id, ct, prepared: true);
         var current = await Resolve(code);
         var bundle = await Bundle(current);
@@ -323,9 +360,10 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
     {
         var guest = await Resolve(code);
         if (guest.Status != "invitation_accepted") throw new InvalidOperationException("Сначала подтвердите участие.");
+        if (queue != null) return await QueueTickets(guest, ct);
         return await DeliverTickets(guest.Id, ct, manual: true);
     }
-    private async Task<InvitationResponse> DeliverTickets(long ownerId, CancellationToken ct, bool prepared = false, bool manual = false)
+    private async Task<InvitationResponse> DeliverTickets(long ownerId, CancellationToken ct, bool prepared = false, bool manual = false, MailExecution? execution = null)
     {
         // Persist PDFs independently of delivery, including companions added after registration.
         // A subsequent SMTP rollback must never remove files offered for download.
@@ -340,33 +378,36 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         });
         try
         {
-            return await placements.GuestTransaction(ownerId, async () =>
+            var owner = await db.Guests.Include(x => x.Event).SingleAsync(x => x.Id == ownerId);
+            if (owner.Status != "invitation_accepted" || !IsApproved(owner) || owner.Event!.IsArchived
+                || !string.Equals(owner.Email?.Trim(), owner.InvitationEmail, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Регистрация недоступна или email изменён.");
+            var bundle = await Bundle(owner);
+            var pending = await PendingTickets(owner, bundle).OrderBy(t => t.GuestId).ToListAsync(ct);
+            if (pending.Count > 0)
             {
-                var owner = await db.Guests.Include(x => x.Event).SingleAsync(x => x.Id == ownerId);
-                if (owner.Status != "invitation_accepted" || !IsApproved(owner) || owner.Event!.IsArchived
-                    || !string.Equals(owner.Email?.Trim(), owner.InvitationEmail, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Регистрация недоступна или email изменён.");
-                var bundle = await Bundle(owner);
-                var pending = await PendingTickets(owner, bundle).OrderBy(t => t.GuestId).ToListAsync(ct);
-                if (pending.Count > 0)
+                var ticketIds = pending.Select(t => t.Id).ToArray();
+                if (!manual && await db.GuestMailAttempts.AnyAsync(a => a.GuestId == ownerId
+                    && (a.Status == "unknown" || a.Status == "sending")
+                    && a.Attachments.Any(f => ticketIds.Contains(f.TicketId)), ct))
+                    throw new InvalidOperationException("Результат предыдущей отправки неизвестен.");
+                var recipients = bundle.ToDictionary(x => x.Id);
+                var files = pending.Select(t => new MailFile(
+                    InvitationFileName.Create(owner.Event.Name, recipients[t.GuestId].Name), "application/pdf", t.Data)).ToList();
+                await new GuestMailDelivery(db, mail, execution).SendAsync(owner.Id, execution?.Job.InitiatedByUserId, "tickets", owner.InvitationEmail!, $"Ваши приглашения — {owner.Event.Name}", "Вы успешно зарегистрированы. Приглашения приложены к письму.", "<p>Вы успешно зарегистрированы. Приглашения приложены к письму.</p>", files, ticketIds, ct);
+                await placements.GuestTransaction(ownerId, async () =>
                 {
-                    var ticketIds = pending.Select(t => t.Id).ToArray();
-                    if (!manual && await db.GuestMailAttempts.AnyAsync(a => a.GuestId == ownerId
-                        && (a.Status == "unknown" || a.Status == "sending")
-                        && a.Attachments.Any(f => ticketIds.Contains(f.TicketId)), ct))
-                        throw new InvalidOperationException("Результат предыдущей отправки неизвестен.");
-                    var recipients = bundle.ToDictionary(x => x.Id);
-                    var files = pending.Select(t => new MailFile(
-                        InvitationFileName.Create(owner.Event.Name, recipients[t.GuestId].Name), "application/pdf", t.Data)).ToList();
-                    await new GuestMailDelivery(db, mail).SendAsync(owner.Id, null, "tickets", owner.InvitationEmail!, $"Ваши приглашения — {owner.Event.Name}", "Вы успешно зарегистрированы. Приглашения приложены к письму.", "<p>Вы успешно зарегистрированы. Приглашения приложены к письму.</p>", files, ticketIds, ct);
                     foreach (var ticket in pending) recipients[ticket.GuestId].TicketSentAt = DateTimeOffset.UtcNow;
                     Audit(owner, "invitation_tickets_sent", null, owner.Name, "PDF-приглашения переданы SMTP-серверу");
                     await db.SaveChangesAsync();
-                }
-                return new InvitationResponse(true, true, null, bundle.Select(x => new InvitationTicket(x.Id, x.Name)).ToList());
-            });
+                    if (execution != null) await execution.Complete();
+                    return true;
+                });
+            }
+            else if (execution != null) await execution.Complete();
+            return new InvitationResponse(true, true, null, bundle.Select(x => new InvitationTicket(x.Id, x.Name)).ToList());
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (execution == null && ex is not OperationCanceledException)
         {
             logger.LogWarning("Ticket delivery failed for guest {GuestId}: {ErrorType}", ownerId, ex.GetType().Name);
             db.ChangeTracker.Clear();

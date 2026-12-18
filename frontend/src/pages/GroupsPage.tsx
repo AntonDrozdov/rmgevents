@@ -1377,8 +1377,8 @@ export const GroupsPage = () => {
         existingLoginId: selectedSimilarUser?.loginId,
       });
 
-      if (result.passwordSetup?.status === "failed") {
-        setError(`Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку в разделе «Сотрудники».`);
+      if (result.passwordSetup && result.passwordSetup.status !== "sent") {
+        setError(result.passwordSetup.message ? `Сотрудник создан. ${result.passwordSetup.message}` : `Сотрудник создан, но письмо на ${result.passwordSetup.recipientEmail} не отправлено. Повторите отправку в разделе «Сотрудники».`);
       }
 
       setEmployeeFormData(emptyEmployeeForm(String(editingGroup.group.id), employeeFormData.roleId));

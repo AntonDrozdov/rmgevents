@@ -47,7 +47,7 @@ public interface IGuestService
     Task SubmitGuestForReviewAsync(long guestId, long loginId);
     Task ApproveGuestAsync(long guestId, long approverLoginId);
     Task RejectGuestAsync(long guestId, long approverLoginId);
-    Task InviteGuestAsync(long guestId, long inviterLoginId);
+    Task<long?> InviteGuestAsync(long guestId, long inviterLoginId);
     Task RestoreGuestToSavedAsync(long guestId, long loginId);
     Task UpdateGuestAsync(long guestId, long loginId, string name, string? email, string? phone, long groupId, long? categoryId, IReadOnlyCollection<long> tagIds, long? placementId = null, int? placementSeatNumber = null, Application.Entities.GuestNameParts? nameParts = null);
     Task DeleteGuestAsync(long guestId, long loginId);
