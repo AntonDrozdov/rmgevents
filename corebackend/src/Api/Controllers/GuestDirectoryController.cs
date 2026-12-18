@@ -67,6 +67,8 @@ public sealed class GuestDirectoryController(ApplicationDbContext db, IPermissio
             .Select(x => new { x.Id, x.MailType, x.RecipientEmail, x.StartedAt, x.CompletedAt,
                 Status = x.Status == "sending" && x.StartedAt < stale ? "unknown" : x.Status,
                 x.ErrorCode, x.ErrorMessage, x.InitiatedByUserId, x.RetryOfId,
+                InitiatedByName = db.Users.Where(user => user.Id == x.InitiatedByUserId)
+                    .Select(user => user.Surname + " " + user.Name).FirstOrDefault(),
                 Attachments = x.Attachments.Select(a => new { a.TicketId, EventGuestId = a.Ticket!.GuestId }).ToList() }).ToListAsync());
     }
 }

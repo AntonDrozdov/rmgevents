@@ -37,14 +37,14 @@ interface Props {
 export function GuestIdentityFields({ eventId, value, onChange, onSelect, selected, disabled }: Props) {
   return <div className="guest-identity-fields">
     <div className="guest-identity-name">
-      <div className="guest-identity-name-header">
-        <strong title={selected?.name}>{selected ? `Выбран: ${selected.name}` : "ФИО"}</strong>
+      {selected && <div className="guest-identity-name-header">
+        <strong title={selected.name}>{`Выбран: ${selected.name}`}</strong>
         {selected && onSelect && (
           <button type="button" className="guest-identity-cancel" disabled={disabled} onClick={() => onSelect(null)}>
             <span aria-hidden="true">×</span> Отменить выбор
           </button>
         )}
-      </div>
+      </div>}
       <label className="field"><span>Фамилия</span><input autoComplete="family-name" maxLength={255} value={value.surname} disabled={disabled || !!selected} onChange={e => onChange({ surname: e.target.value })} /></label>
       <label className="field"><span>Имя</span><input autoComplete="given-name" maxLength={255} value={value.firstName} disabled={disabled || !!selected} onChange={e => onChange({ firstName: e.target.value })} /></label>
       <label className="field"><span>Отчество</span><input autoComplete="additional-name" maxLength={255} value={value.patronymic} disabled={disabled || !!selected} onChange={e => onChange({ patronymic: e.target.value })} /></label>
@@ -80,6 +80,8 @@ export function GuestSimilarGuests({ eventId, value, onSelect, selected, disable
       controller.abort();
     };
   }, [canSearch, eventId, surname, firstName, patronymic, email, phone, searchKey]);
+
+  if (!onSelect) return null;
 
   return <section className="guest-similar-section" aria-live="polite">
     <strong className="guest-similar-heading">Похожие гости</strong>

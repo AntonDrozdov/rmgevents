@@ -53,6 +53,12 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
                 var links = await Guests.IgnoreQueryFilters().Where(x => x.PersonId == person.Entity.Id && x.InvitationTokenHash != null).ToListAsync(cancellationToken);
                 foreach (var link in links)
                 {
+                    var linkEntry = Entry(link);
+                    if (linkEntry.Property(x => x.InvitationEmail).IsModified
+                        && linkEntry.Property(x => x.Status).OriginalValue == "invited"
+                        && link.Status == "invitation_accepted"
+                        && string.Equals(link.InvitationEmail, person.Entity.Email?.Trim(), StringComparison.OrdinalIgnoreCase))
+                        continue;
                     link.InvitationTokenHash = null;
                     // Retain the historical recipient and accepted responses. Pending invites can be sent anew.
                     if (link.Status == "invited") link.Status = "approved";

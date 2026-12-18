@@ -779,7 +779,7 @@ export const UsersPage: React.FC = () => {
                           onClick={() => openResetPasswordModal(user)}
                           disabled={resettingPasswordUserId === user.id}
                           aria-label={`Сбросить пароль ${formatUserName(user)}`}
-                          title="Сбросить пароль на временный"
+                          title="Сбросить пароль"
                         >
                           <ResetPasswordIcon />
                         </button>

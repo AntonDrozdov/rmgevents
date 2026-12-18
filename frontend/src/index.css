@@ -164,6 +164,36 @@ button:disabled {
   padding: 11px 12px;
 }
 
+.password-input {
+  position: relative;
+}
+
+.field .password-input input {
+  padding-right: 46px;
+}
+
+.password-input input::-ms-reveal {
+  display: none;
+}
+
+.password-input button {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  width: 40px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: #53647b;
+  cursor: pointer;
+}
+
+.password-input button:hover {
+  background: #edf3fa;
+  color: #172033;
+}
+
 .field input:focus,
 .field select:focus,
 .field textarea:focus {
@@ -314,7 +344,8 @@ button:disabled {
 .guest-form-modal > .modal-header h2,
 .employee-form-modal > .modal-header h2,
 .entity-form-modal > .modal-header h2,
-.template-editor-modal > .modal-header h2 {
+.template-editor-modal > .modal-header h2,
+.template-guest-preview-modal > .modal-header h2 {
   margin-bottom: 0;
   font-size: 18px !important;
   font-weight: 900 !important;
@@ -2880,6 +2911,9 @@ code {
   min-width: min(100%, 560px);
 }
 
+.guest-mail-history-button { width: 100%; margin-top: 6px; border: 1px solid #000; background: #fff; color: #000; text-align: center; }
+.guest-mail-history-button:hover:not(:disabled) { background: #f5f5f5; border-color: #000; }
+
 .guest-placement-picker .seat-reassignment-tree { max-height: 300px; }
 .guest-placement-select:disabled,
 .guest-placement-picker.is-disabled summary {
@@ -5378,6 +5412,10 @@ code {
   padding: 6px 10px;
 }
 
+.guest-result-notice { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.guest-result-notice > div { min-width: 0; }
+.guest-result-dismiss { flex: 0 0 24px; width: 24px; height: 24px; font-size: 20px !important; line-height: 1; background: transparent; }
+
 @media (max-width: 820px) {
   .tab-content .section-heading.guests-heading {
     grid-template-columns: auto minmax(0, 1fr);
@@ -5731,7 +5769,7 @@ code {
 .guest-edit-form .guest-qr-inline { gap: 6px; padding: 8px; }
 .guest-edit-form .guest-qr-inline .guest-qr-code { gap: 8px; }
 .guest-edit-form .guest-qr-inline .guest-qr-code.small img { width: min(128px, 100%); }
-.guest-qr-code.small .secondary-button { width: 100%; justify-self: stretch; align-self: stretch; box-sizing: border-box; }
+.guest-qr-code.small > button { width: 100%; justify-self: stretch; align-self: stretch; box-sizing: border-box; }
 .guest-qr-code.compact img { width: 180px; }
 .guest-qr-modal { width: min(420px, 100%); }
 .guest-qr-modal .guest-qr-code .secondary-button { width: min(280px, 100%); }
@@ -5921,6 +5959,31 @@ code {
 .guest-companions-toggle { flex: 0 0 38px; width: 38px; height: 34px; padding: 0; color: #3a6c91; }
 .guest-companions-toggle svg { width: 30px; height: 22px; }
 body.public-invitation-body { --app-ui-scale: 1; zoom: 1; }
+.template-guest-preview-modal { width: min(1100px, 96vw); max-width: 96vw; height: min(960px, calc(94dvh / var(--app-ui-scale, 1))); max-height: calc(94dvh / var(--app-ui-scale, 1)); display: flex; flex-direction: column; overflow: hidden; }
+.template-guest-preview-modal > .modal-header { flex: 0 0 auto; }
+.template-guest-preview-modal > .template-preview-scale { flex: 1 1 0; min-height: 0; }
+.template-preview-scale { position: relative; width: 100%; min-width: 0; overflow: hidden; text-align: left; border-radius: 8px; background: #eef1f7; }
+.template-preview-canvas { position: absolute; top: 0; left: 0; transform-origin: top left; font-size: 16px; }
+.template-preview-canvas .invitation-public-page { min-height: 760px; padding: 32px 20px; }
+.template-preview-canvas .invitation-public-card { padding: 48px; }
+.template-preview-scale.is-thumbnail { pointer-events: none; user-select: none; }
+.template-email-preview { min-height: 760px; padding: 40px 0; background: white; }
+.template-email-background { box-sizing: border-box; width: 720px; min-height: 640px; margin: auto; padding: 40px; display: flex; align-items: center; justify-content: center; background-size: cover; background-position: center; }
+.template-email-content { text-align: center; line-height: 1.5; overflow-wrap: anywhere; }
+.template-email-introduction { white-space: pre-line; }
+.template-email-event-name { margin-top: 12px; font-weight: 1000; text-shadow: .4px 0 currentColor, -.4px 0 currentColor; }
+.template-email-preview button:disabled { opacity: 1; cursor: default; }
+.template-email-conclusion { margin-top: 12px; white-space: pre-wrap; }
+.template-email-actions { text-align: center; margin: 20px 0 0; }
+.template-email-preview button { display: inline-block; box-sizing: content-box; min-width: 140px; padding: 12px 24px; margin: 4px; border: 0; border-radius: 6px; font: inherit; line-height: 1.5; cursor: pointer; }
+.template-email-preview .email-accept { background: #292962; color: white; }
+.template-email-preview .email-decline { background: #eee; color: #222; }
+.template-ticket-sheet { display: block; background: white; }
+.ticket-template-card > .template-card-actions,
+.template-card-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: auto; padding-top: 8px; }
+.ticket-template-card > .template-card-actions { align-self: end; }
+.template-editor-preview { display: flex; flex-direction: column; gap: 12px; }
+.template-card-select .template-preview-scale { display: block; }
 .invitation-public-page { min-height: 100dvh; display: grid; place-items: center; background-color: #eef1f7; background-size: cover; background-position: center; padding: 32px 20px; }
 .invitation-public-card { width: min(100%, 640px); padding: clamp(24px, 5vw, 48px); border-radius: 20px; background: rgba(255,255,255,.97); box-shadow: 0 16px 60px #15264124; display: grid; gap: 20px; }
 .invitation-public-card h1, .invitation-public-card p { margin: 0; }
@@ -6173,6 +6236,8 @@ body.public-invitation-body { --app-ui-scale: 1; zoom: 1; }
 .guest-edit-form .workflow-step > strong {
   min-height: 0;
   padding: 2px 5px 0;
+  font-size: 12px !important;
+  line-height: 1.2;
 }
 
 .guest-edit-form .workflow-info {
@@ -6180,6 +6245,15 @@ body.public-invitation-body { --app-ui-scale: 1; zoom: 1; }
   margin: 4px 3px 0;
   padding: 5px;
 }
+
+.guest-edit-form .workflow-info small { font-size: 11px !important; line-height: 1.25; }
+.guest-mail-history-modal { width: min(940px, 100%); }
+.mail-history-table-wrap { max-width: 100%; overflow-x: auto; }
+.mail-history-table { width: 100%; font-size: 13px; }
+.mail-history-table th, .mail-history-table td { vertical-align: top; }
+.mail-history-table td:first-child, .mail-history-table td:nth-child(2) { white-space: nowrap; }
+.mail-history-table td:last-child { overflow-wrap: anywhere; }
+.mail-history-table td small { display: block; margin-top: 4px; }
 
 .guest-form-main > .guest-qr-inline,
 .guest-form-main > .guest-workflow-section,

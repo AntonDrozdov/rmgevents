@@ -2,6 +2,7 @@ import { Placement } from "../types/placements";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { emptyGuestIdentity, guestFullName, guestIdentity, guestNameParts, GuestIdentityFields, GuestSimilarGuests } from "../components/GuestIdentityFields";
 import { GuestMailHistory } from "../components/GuestMailHistory";
+import { invitationWorkflowDecisions, isInvitationDecision } from "../utils/invitationWorkflow";
 import { GuestTableTags } from "../components/GuestTableTags";
 
 const StatusProgress = () => <span className="guest-status-progress" role="status" aria-label="Выполняется">
@@ -14,7 +15,7 @@ import { Modal } from "../components/Modal";
 import { GuestQrCode } from "../components/GuestQrCode";
 import { downloadBlob } from "../utils/downloadBlob";
 import { invitationFileName } from "../utils/invitationFileName";
-import type { InvitationPreview } from "../types/invitations";
+import type { GuestMailAttempt, InvitationPreview } from "../types/invitations";
 import { useAuth } from "../contexts/AuthContext";
 import { apiClient } from "../services/apiClient";
 import { createGuestPageResources, updateGuestList } from "../services/guestPageResources";
@@ -288,13 +289,23 @@ export const GuestsPage: React.FC = () => {
   const [guestImportResult, setGuestImportResult] = useState<GuestImportResult | null>(null);
   const guestImportFileInput = useRef<HTMLInputElement>(null);
   const [editingGuest, setEditingGuest] = useState<GuestDto | null>(null);
+  const [invitationAttempt, setInvitationAttempt] = useState<{ eventId: string; guestId: number; attempt?: GuestMailAttempt }>();
+  useEffect(() => {
+    if (!editingGuest) return;
+    let active = true;
+    const guestId = editingGuest.id;
+    void apiClient.getGuestMailAttempts(eventId, guestId).then(attempts => {
+      if (active) setInvitationAttempt({ eventId, guestId, attempt: attempts.filter(item => item.mailType === "invitation").sort((left, right) => right.id - left.id)[0] });
+    }).catch(error => console.error("Не удалось загрузить последнюю отправку приглашения", error));
+    return () => { active = false; };
+  }, [eventId, editingGuest?.id, guestDataVersion]);
   const [selectedPerson, setSelectedPerson] = useState<DirectoryGuest | null>(null);
   const [mailHistoryGuest, setMailHistoryGuest] = useState<GuestDto | null>(null);
   const [deleteGuest, setDeleteGuest] = useState<GuestDto | null>(null);
   const [qrGuest, setQrGuest] = useState<GuestDto | null>(null);
   const [ticketGuest, setTicketGuest] = useState<GuestDto | null>(null);
   const [invitationDialog, setInvitationDialog] = useState<{ selection: GuestBulkSelectionRequest; preview: InvitationPreview } | null>(null);
-  const [invitationBusy, setInvitationBusy] = useState(false);
+  const invitationRequests = useRef(new Set<number>());
   const statusRequests = useRef(new Set<number>());
   const [pendingStatusIds, setPendingStatusIds] = useState(new Set<number>());
   const runStatusAction = async (guestId: number, action: () => Promise<void>) => {
@@ -543,12 +554,12 @@ export const GuestsPage: React.FC = () => {
   };
   const guestListQueryKey = JSON.stringify(guestListQuery);
 
-  const loadData = async () => {
+  const loadData = async (background = false) => {
     if (!eventId) return;
     guestListRequest.current?.abort();
     const controller = new AbortController();
     guestListRequest.current = controller;
-    setLoading(true);
+    if (!background) setLoading(true);
     setError("");
     try {
       const guestPage = await apiClient.getGuests(eventId, {
@@ -569,7 +580,7 @@ export const GuestsPage: React.FC = () => {
       setError("Не удалось загрузить гостей.");
       console.error(err);
     } finally {
-      if (!controller.signal.aborted && activeResources.current === resources) setLoading(false);
+      if (!background && !controller.signal.aborted && activeResources.current === resources) setLoading(false);
     }
   };
 
@@ -1443,16 +1454,29 @@ export const GuestsPage: React.FC = () => {
   };
 
   const deliverInvitations = async (selection: GuestBulkSelectionRequest, preview: InvitationPreview) => {
-    const result = await apiClient.sendInvitations(eventId, selection);
-    setInvitationDialog(null); invalidateGuestResources(); clearGuestSelection();
-    await loadData();
-    setBulkResult({ selectedCount: preview.guests.length, changedCount: result.sentCount + result.companionCount,
-      skippedCount: preview.guests.length - result.sentCount - result.companionCount, reasons: result.errors.map(reason => ({ reason, count: 1 })) });
+    const recipientIds = preview.guests.map(guest => guest.id);
+    if (recipientIds.some(id => invitationRequests.current.has(id)))
+      throw new Error("Для одного из выбранных гостей уже отправляется приглашение.");
+    recipientIds.forEach(id => invitationRequests.current.add(id));
+    const addedPendingIds = preview.guests.map(guest => guest.id).filter(id => !statusRequests.current.has(id));
+    addedPendingIds.forEach(id => statusRequests.current.add(id));
+    setPendingStatusIds(new Set(statusRequests.current));
+    clearGuestSelection();
+    try {
+      const result = await apiClient.sendInvitations(eventId, selection);
+      resources.invalidateGuests();
+      await loadData(true);
+      setBulkResult({ selectedCount: preview.guests.length, changedCount: result.sentCount + result.companionCount,
+        skippedCount: preview.guests.length - result.sentCount - result.companionCount, reasons: result.errors.map(reason => ({ reason, count: 1 })) });
+    } finally {
+      recipientIds.forEach(id => invitationRequests.current.delete(id));
+      addedPendingIds.forEach(id => statusRequests.current.delete(id));
+      setPendingStatusIds(new Set(statusRequests.current));
+    }
   };
 
   const prepareInvitations = async (selection: GuestBulkSelectionRequest) => {
-    if (invitationBusy) return;
-    setInvitationBusy(true); setError("");
+    setError("");
     try {
       const preview = await apiClient.previewInvitations(eventId, selection);
       const selectedGuests = await Promise.all(preview.guests.map(item =>
@@ -1463,7 +1487,6 @@ export const GuestsPage: React.FC = () => {
       else setError(preview.guests.map(guest => guest.error).filter(Boolean).join(" · ") || "Нет гостей для отправки приглашений.");
     }
     catch (err) { setError(axios.isAxiosError(err) ? err.response?.data?.message || "Не удалось подготовить приглашения." : "Не удалось подготовить приглашения."); }
-    finally { setInvitationBusy(false); }
   };
   const inviteGuest = async (guestId: number) => {
     const guest = visibleGuests.find((item) => item.guest.id === guestId)?.guest;
@@ -1477,12 +1500,12 @@ export const GuestsPage: React.FC = () => {
     });
   };
   const sendInvitations = async () => {
-    if (!invitationDialog || invitationBusy) return;
-    setInvitationBusy(true); setError("");
+    if (!invitationDialog) return;
+    const sending = invitationDialog;
+    setInvitationDialog(null); setError("");
     try {
-      await deliverInvitations(invitationDialog.selection, invitationDialog.preview);
+      await deliverInvitations(sending.selection, sending.preview);
     } catch (err) { setError(axios.isAxiosError(err) ? err.response?.data?.message || "Не удалось отправить приглашения." : "Не удалось отправить приглашения."); }
-    finally { setInvitationBusy(false); }
   };
 
   const submitGuestForReview = async (guestId: number) => {
@@ -1623,14 +1646,14 @@ export const GuestsPage: React.FC = () => {
 
   const renderWorkflow = (guest: GuestDto) => {
     const stages: Array<{ key: string; title: string; state: string; info: React.ReactNode }> = [
-      { key: "saved", title: "Сохранён", state: "complete", info: <small>{formatDateTime(guest.createdAt)}</small> },
+      { key: "saved", title: "Сохранён", state: "complete", info: <small>{guest.createdByName && <>{guest.createdByName}<br /></>}{formatDateTime(guest.createdAt)}</small> },
     ];
-    const decisions = [...guest.decisions].sort((left, right) =>
-      new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
+    const latestAttempt = invitationAttempt?.guestId === guest.id && invitationAttempt.eventId === eventId ? invitationAttempt.attempt : undefined;
+    const decisions = invitationWorkflowDecisions(guest.decisions, latestAttempt);
     let reviewerCompletedInCycle = false;
 
     decisions.forEach((decision) => {
-      const info = <small>{decision.actorName}<br />{formatDateTime(decision.createdAt)}{decision.fromStatus && decision.toStatus && <><br />{statusLabel[decision.fromStatus] ?? decision.fromStatus} → {statusLabel[decision.toStatus] ?? decision.toStatus}</>}</small>;
+      const info = <small>{decision.actorName}<br />{formatDateTime(decision.createdAt)}</small>;
       if (decision.action === "submitted_for_review") {
         reviewerCompletedInCycle = false;
         stages.push({ key: `submitted-${decision.id}`, title: "На согласовании", state: "complete", info });
@@ -1642,7 +1665,13 @@ export const GuestsPage: React.FC = () => {
           stages.push({ key: `skipped-${decision.id}`, title: "Согласование согласующим", state: "skipped", info: <small>Пропущено администратором</small> });
         }
         stages.push({ key: `admin-${decision.id}`, title: "Согласован Администратором", state: "complete", info });
-      } else if (decision.action === "invited") {
+      } else if (decision.action === "invitation_send_error") {
+        stages.push({ key: `invite-error-${decision.id}`, title: "Ошибка отправки приглашения", state: "rejected", info });
+      } else if (decision.action === "invitation_send_unknown") {
+        stages.push({ key: `invite-unknown-${decision.id}`, title: "Результат отправки неизвестен", state: "skipped", info });
+      } else if (decision.action === "invitation_send_sending") {
+        stages.push({ key: `invite-sending-${decision.id}`, title: "Отправляется приглашение", state: "pending", info });
+      } else if (decision.action === "invited" || decision.toStatus === "invited") {
         stages.push({ key: `invited-${decision.id}`, title: "Приглашён", state: "complete", info });
       } else if (decision.action === "invitation_accepted") {
         stages.push({ key: `accepted-${decision.id}`, title: "Принял приглашение", state: "complete", info });
@@ -1670,7 +1699,7 @@ export const GuestsPage: React.FC = () => {
       if (["saved", "on_review", "admin_review"].includes(guest.status)) {
         stages.push({ key: "next-admin", title: "Согласован Администратором", state: "pending", info: <small>Ожидает согласования</small> });
       }
-      stages.push({ key: "next-invited", title: "Приглашён", state: "pending", info: <small>Ожидает приглашения</small> });
+      if (!decisions.some(isInvitationDecision)) stages.push({ key: "next-invited", title: "Приглашён", state: "pending", info: <small>Ожидает приглашения</small> });
     }
     return <div className="approval-workflow">
       {stages.map((stage) => <div className={`workflow-step ${stage.state}`} key={stage.key}>
@@ -1683,11 +1712,17 @@ export const GuestsPage: React.FC = () => {
 
   return <div className="tab-content">
     <div className="section-heading guests-heading canvas-section-heading"><div className="section-title-row"><h2>Гости</h2><span className="badge">Всего: {totalGuestCount}</span></div><div className="guest-heading-notices" aria-live="polite">
-    {error && !isCreateModalOpen && !editingGuest && !deleteGuest && <div className="alert alert-error">{error}</div>}
+    {error && !isCreateModalOpen && !editingGuest && !deleteGuest && (
+      <div className="alert alert-error guest-result-notice" role="alert">
+        <div>{error}</div>
+        <button type="button" className="icon-button guest-result-dismiss" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setError("")}>×</button>
+      </div>
+    )}
     {isArchived && <div className="alert alert-info">Мероприятие завершено. Просмотр и поиск доступны, изменения — только после возврата в активные.</div>}
-      {bulkResult && <div className={`alert ${bulkResult.skippedCount > 0 ? "alert-info" : "alert-success"}`}>
-        Изменено: {bulkResult.changedCount}. Пропущено: {bulkResult.skippedCount}.
+      {bulkResult && <div className={`alert guest-result-notice ${bulkResult.skippedCount > 0 ? "alert-info" : "alert-success"}`}>
+        <div>Изменено: {bulkResult.changedCount}. Пропущено: {bulkResult.skippedCount}.
         {bulkResult.reasons.length > 0 && <span className="bulk-result-reasons">{bulkResult.reasons.map((reason) => `${reason.reason}: ${reason.count}`).join("; ")}</span>}
+        </div><button type="button" className="icon-button guest-result-dismiss" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setBulkResult(null)}>×</button>
       </div>}
 </div><div className="section-actions">{canCreate && <button className="primary-button create-action-button guest-create-button" onClick={openCreateModal}>Добавить гостя</button>}</div></div>
     <section className="panel guests-table-panel">
@@ -1758,20 +1793,21 @@ export const GuestsPage: React.FC = () => {
           const showSubmit = !guest.isDeleted && canSubmitGuest(guest);
           const showInvite = !guest.isDeleted && canInviteGuest(guest);
           const showReturn = !guest.isDeleted && canReturnGuest(guest);
-          const nextAction = showReturn ? () => restoreGuestToSaved(guest.id) : showInvite ? () => inviteGuest(guest.id) : showSubmit ? () => submitGuestForReview(guest.id) : showApprove ? () => updateGuestStatus(guest.id, true) : null;
-          const nextActionLabel = showReturn ? "Восстановить в Сохранён" : showInvite ? "Пригласить" : showSubmit ? "Отправить на согласование" : "Согласовать";
-          const canEdit = canManageGuest(guest);
+          const showResend = !guest.isDeleted && canManageGuest(guest) && guest.status === "invited" && !!guest.email?.trim() && guest.parentGuestStatus !== "rejected";
+          const nextAction = showReturn ? () => restoreGuestToSaved(guest.id) : showInvite ? () => inviteGuest(guest.id) : showSubmit ? () => submitGuestForReview(guest.id) : showApprove ? () => updateGuestStatus(guest.id, true) : showResend ? () => resendInvitation(guest.id) : null;
+          const nextActionLabel = showReturn ? "Восстановить в Сохранён" : showInvite ? "Пригласить" : showSubmit ? "Отправить на согласование" : showResend ? "Пригласить повторно" : "Согласовать";
+          const canEdit = canManageGuest(guest) && !pendingStatusIds.has(guest.id);
           const guestPlacement = guest.placementId ? placements.find((placement) => placement.id === guest.placementId) : null;
           const guestPlace = guestPlacement ? { placement: guestPlacement.name, seat: guest.placementSeatNumber ? `Место ${seatLabel(guestPlacement, guest.placementSeatNumber)}` : null } : null;
           return <tr className={`table-hover-row${canEdit ? " table-editable-row" : ""}${guest.isDeleted ? " guest-row-deleted" : ""}${isCompanion ? " guest-companion-row" : ""}`} key={guest.id} tabIndex={canEdit ? 0 : undefined} onClick={canEdit ? (event) => { if (!(event.target as HTMLElement).closest("button, a, input, select, textarea")) openEditModal(guest); } : undefined} onKeyDown={canEdit ? (event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void openEditModal(guest); } } : undefined}>
-            <td className="guest-selection-column"><input type="checkbox" checked={isGuestSelected(guest)} onChange={() => toggleGuestSelection(guest)} onClick={(event) => event.stopPropagation()} aria-label={`Выбрать гостя ${guest.name}`} /></td>
+            <td className="guest-selection-column"><input type="checkbox" disabled={pendingStatusIds.has(guest.id)} checked={isGuestSelected(guest)} onChange={() => toggleGuestSelection(guest)} onClick={(event) => event.stopPropagation()} aria-label={`Выбрать гостя ${guest.name}`} /></td>
             <td><span className="guest-name-cell">{!isCompanion && guest.companionCount > 0 && <button type="button" className="icon-button guest-companions-toggle" aria-expanded={companionVisibility[guest.id] ?? showCompanions} title={(companionVisibility[guest.id] ?? showCompanions) ? "Свернуть сопровождающих" : "Показать сопровождающих"} aria-label={(companionVisibility[guest.id] ?? showCompanions) ? "Свернуть сопровождающих" : "Показать сопровождающих"} onClick={(event) => { event.stopPropagation(); toggleCompanions(guest); }}><CompanionsIcon expanded={companionVisibility[guest.id] ?? showCompanions} /></button>}{guest.name}{guest.isDeleted && <small>Удалён</small>}</span></td><td>{guest.email || "-"}</td>
             <td>{guest.categoryName ? <span className="category-arrow"><span className="category-dot" style={{ backgroundColor: guest.categoryColor ?? "#2f6f87" }} aria-hidden="true" />{guest.categoryName}</span> : "-"}</td>
             <td>{guest.tags.length > 0 ? <GuestTableTags tags={guest.tags} /> : "-"}</td>
-            <td>{guest.isDeleted ? <span className="status deleted">Удалён</span> : <div className="guest-status-actions">{nextAction ? <button className={`status status-action-button ${guest.status}`} type="button" disabled={pendingStatusIds.has(guest.id) || invitationBusy} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, nextAction)} title={nextActionLabel}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span><span className="status-next">{nextActionLabel}</span>{pendingStatusIds.has(guest.id) && <StatusProgress />}</button> : <span className={`status ${guest.status}`}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span></span>}{showReject && <button className="icon-button icon-button-warning guest-reject-button" disabled={pendingStatusIds.has(guest.id)} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, () => updateGuestStatus(guest.id, false))} title="Отклонить">{pendingStatusIds.has(guest.id) ? <StatusProgress /> : <RejectIcon />}</button>}</div>}</td>
+            <td>{guest.isDeleted ? <span className="status deleted">Удалён</span> : <div className="guest-status-actions">{nextAction ? <button className={`status status-action-button ${guest.status}`} type="button" disabled={pendingStatusIds.has(guest.id)} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, nextAction)} title={nextActionLabel}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span><span className="status-next">{nextActionLabel}</span>{pendingStatusIds.has(guest.id) && <StatusProgress />}</button> : <span className={`status ${guest.status}`}><StatusWidthSizer /><span className="status-current">{statusLabel[guest.status] ?? guest.status}</span></span>}{showReject && <button className="icon-button icon-button-warning guest-reject-button" disabled={pendingStatusIds.has(guest.id)} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, () => updateGuestStatus(guest.id, false))} title="Отклонить">{pendingStatusIds.has(guest.id) ? <StatusProgress /> : <RejectIcon />}</button>}</div>}</td>
             <td>{guest.groupName || guest.groupId}</td><td>{guestPlace ? <span className="guest-table-detail"><span>{guestPlace.placement}</span>{guestPlace.seat && <small>{guestPlace.seat}</small>}</span> : "—"}</td>
             <td className="guest-created-by-column">{guest.createdByName ? <span className="guest-created-by-name" title={guest.createdByName}>{guest.createdByName}</span> : "—"}</td>
-            <td className="actions-column">{canManageGuest(guest) ? <div className="table-icon-actions">{guest.isDeleted ? <button className="secondary-button guest-restore-button" type="button" disabled={saving || guest.parentGuestStatus === "rejected"} onClick={() => void restoreDeletedGuest(guest.id)}>Восстановить</button> : <>{canDownloadGuestTicket(guest) && <button className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать приглашение"><TicketIcon /></button>}{guest.status === "invited" && guest.email?.trim() && guest.parentGuestStatus !== "rejected" && <button type="button" className="icon-button" title="Отправить приглашение повторно" aria-label="Отправить приглашение повторно" disabled={invitationBusy || pendingStatusIds.has(guest.id)} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, () => resendInvitation(guest.id))}>{pendingStatusIds.has(guest.id) ? <StatusProgress /> : <SendInvitationIcon />}</button>}<button className="icon-button" onClick={() => setQrGuest(guest)} title="Открыть QR-код"><QrIcon /></button><button className="icon-button" onClick={() => openEditModal(guest)} title="Редактировать"><EditIcon /></button><button className="icon-button icon-button-danger" onClick={() => setDeleteGuest(guest)} title="Удалить"><DeleteIcon /></button></>}</div> : canDownloadGuestTicket(guest) ? <button type="button" className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать приглашение"><TicketIcon /></button> : "-"}</td>
+            <td className="actions-column">{canManageGuest(guest) ? <div className="table-icon-actions">{guest.isDeleted ? <button className="secondary-button guest-restore-button" type="button" disabled={saving || guest.parentGuestStatus === "rejected"} onClick={() => void restoreDeletedGuest(guest.id)}>Восстановить</button> : <>{canDownloadGuestTicket(guest) && <button className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать приглашение"><TicketIcon /></button>}{guest.status === "invited" && guest.email?.trim() && guest.parentGuestStatus !== "rejected" && <button type="button" className="icon-button" title="Отправить приглашение повторно" aria-label="Отправить приглашение повторно" disabled={pendingStatusIds.has(guest.id)} aria-busy={pendingStatusIds.has(guest.id)} onClick={() => void runStatusAction(guest.id, () => resendInvitation(guest.id))}><SendInvitationIcon /></button>}<button className="icon-button" disabled={pendingStatusIds.has(guest.id)} onClick={() => setQrGuest(guest)} title="Открыть QR-код"><QrIcon /></button><button className="icon-button" disabled={pendingStatusIds.has(guest.id)} onClick={() => openEditModal(guest)} title="Редактировать"><EditIcon /></button><button className="icon-button icon-button-danger" disabled={pendingStatusIds.has(guest.id)} onClick={() => setDeleteGuest(guest)} title="Удалить"><DeleteIcon /></button></>}</div> : canDownloadGuestTicket(guest) ? <button type="button" className="icon-button" onClick={() => void openTicketMenu(guest)} title="Скачать приглашение"><TicketIcon /></button> : "-"}</td>
           </tr>;
         })}</tbody></table></div>
         <div className="pagination-row"><div className="pagination-summary">Показаны {pageStart}-{pageEnd} из {totalGuestCount} · Всего: {totalGuestCount}</div><label className="pagination-size"><span>На странице</span><select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setCurrentPage(1); }} disabled={loading}><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select></label><div className="pagination-actions"><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.max(1, value - 1))} disabled={loading || !canGoPreviousPage}>Назад</button><span className="pagination-current">Страница {currentPage} из {totalPages}</span><button className="secondary-button pagination-button" type="button" onClick={() => setCurrentPage((value) => Math.min(totalPages, value + 1))} disabled={loading || !canGoNextPage}>Вперёд</button></div></div>
@@ -1992,7 +2028,7 @@ export const GuestsPage: React.FC = () => {
               <summary className={formData.placementId ? "" : "placeholder"} aria-label={`Выбранное место: ${selectedGuestPlacementValue}`} onClick={(event) => { if (saving || !canChangeGuestPlacement) event.preventDefault(); }}><span>{selectedGuestPlacementValue}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg></summary>
               <div className="seat-reassignment-dropdown">{guestPlacementTree.roots.length > 0 ? <div className="seat-reassignment-tree guest-placement-tree placement-object-list-items" aria-label="Доступные места"><div className="placement-object-list-row guest-placement-clear-row"><span className="placement-object-list-toggle-spacer" /><button type="button" className={`placement-object-list-item${!formData.placementId ? " selected" : ""}`} disabled={saving || !canChangeGuestPlacement} onClick={clearGuestPlacement}><span>Без размещения</span><small>Снять гостя с места</small></button></div>{guestPlacementTree.roots.map((placement) => renderGuestPlacementTree(placement))}</div> : <div className="seat-reassignment-empty">Для группы гостя нет доступных свободных мест.</div>}</div>
             </details></div>
-            {!canChangeGuestPlacement && <small>Размещение доступно для согласованного или приглашённого гостя.</small>}
+            {!editingGuest.isDeleted && <button className="secondary-button guest-mail-history-button" type="button" onClick={() => setMailHistoryGuest(editingGuest)}>Посмотреть историю отправок</button>}
           </div>
         )}
       </div>
@@ -2059,7 +2095,7 @@ export const GuestsPage: React.FC = () => {
                     }
                   }} />
               </label>
-              <button className="secondary-button" type="button" disabled={saving || !newTagName.trim()} onClick={() => void createGuestFormTag()}>
+              <button className="primary-button" type="button" disabled={saving || !newTagName.trim()} onClick={() => void createGuestFormTag()}>
                 {creatingTag ? "Создаём метку..." : "Создать метку"}
               </button>
               {formData.tagIds.length >= 4 && <small>У гостя уже 4 метки. Новая метка появится в списке, но не будет назначена автоматически.</small>}
@@ -2102,19 +2138,19 @@ export const GuestsPage: React.FC = () => {
             })} /></div>)}</div>}
       </section>}
 
-      </fieldset><div className="modal-actions">{editingGuest && <button className="secondary-button" type="button" onClick={() => setMailHistoryGuest(editingGuest)}>История отправок</button>}<button className="secondary-button" type="button" onClick={closeForm} disabled={saving}>Закрыть</button>{!editingGuest?.isDeleted && <button className="primary-button" type="submit" disabled={saving || Boolean(editingGuest && !isGuestEditDirty && !companionDraftsDirty)}>{saving ? "Сохраняем..." : "Сохранить"}</button>}</div>
+      </fieldset><div className="modal-actions">{editingGuest?.isDeleted && <button className="secondary-button guest-mail-history-button" type="button" onClick={() => setMailHistoryGuest(editingGuest)}>Посмотреть историю отправок</button>}<button className="secondary-button" type="button" onClick={closeForm} disabled={saving}>Закрыть</button>{!editingGuest?.isDeleted && <button className="primary-button" type="submit" disabled={saving || Boolean(editingGuest && !isGuestEditDirty && !companionDraftsDirty)}>{saving ? "Сохраняем..." : "Сохранить"}</button>}</div>
     </form></Modal>}
 
-    {mailHistoryGuest && <Modal title={`История отправок: ${mailHistoryGuest.name}`} onClose={() => setMailHistoryGuest(null)}><GuestMailHistory eventId={eventId} guestId={mailHistoryGuest.id} /></Modal>}
+    {mailHistoryGuest && <Modal className="guest-mail-history-modal" title={`История отправок: ${mailHistoryGuest.name}`} onClose={() => setMailHistoryGuest(null)}><GuestMailHistory eventId={eventId} guestId={mailHistoryGuest.id} /></Modal>}
     {qrGuest && <Modal className="guest-qr-modal" title={`QR-код: ${qrGuest.name}`} description="Сканирование откроет публичную карточку гостя." onClose={() => setQrGuest(null)}><GuestQrCode guest={qrGuest} /><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setQrGuest(null)}>Закрыть</button></div></Modal>}
     {ticketGuest && <Modal title={`Приглашение: ${ticketGuest.name}`} description="Выберите шаблон приглашения." onClose={() => setTicketGuest(null)}><div className="ticket-print-menu">{ticketTemplates.map(template => <button type="button" key={template.id} className={`ticket-print-template${selectedTicketTemplateId === template.id ? " selected" : ""}${template.isDefault ? " default" : ""}`} onClick={() => setSelectedTicketTemplateId(template.id)}><span>{template.name}</span>{template.isDefault && <strong aria-label="Выбранный шаблон">✓</strong>}</button>)}{!ticketTemplates.length && <p>Сначала создайте шаблон приглашения.</p>}</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setTicketGuest(null)}>Отмена</button><button type="button" className="primary-button" disabled={!selectedTicketTemplateId} onClick={() => { const template = ticketTemplates.find(item => item.id === selectedTicketTemplateId); if (template) { void apiClient.downloadGuestInvitation(eventId, ticketGuest.id, template.isDefault ? undefined : template.id).then((blob) => downloadBlob(blob, invitationFileName(currentEvent?.name ?? "", ticketGuest.name))).catch(() => setError("Не удалось скачать приглашение.")); setTicketGuest(null); } }}>Скачать приглашение</button></div></Modal>}
-    {invitationDialog && <Modal className="entity-form-modal" title="Отправить письма-приглашения" onClose={() => { if (!invitationBusy) setInvitationDialog(null); }}>
+    {invitationDialog && <Modal className="entity-form-modal" title="Отправить письма-приглашения" onClose={() => setInvitationDialog(null)}>
       <p>Перед отправкой выделите основного гостя и всех сопровождающих, которых приглашаете. Проверьте состав ниже.</p>
       <div className="alert alert-info">Выбранные сопровождающие с email получат собственные письма-приглашения.<br />Приглашения выбранных сопровождающих без email будут отправлены основному гостю после того, как он подтвердит участие.<br />Если основной гость уже принял приглашения, приглашения выбранных сопровождающих без email будут отправлены ему на email без дополнительного подтверждения с его стороны.</div>
       {error && <div className="alert alert-error">{error}</div>}
       <p>Писем-приглашений — {invitationDialog.preview.emailCount}. Сопровождающих без email — {invitationDialog.preview.companionCount}.</p>
       <ul className="invitation-recipient-list">{invitationDialog.preview.guests.map((guest) => <li key={guest.id}><strong>{guest.name}</strong><span>{guest.error || (guest.delivery === "email" ? guest.email : "Приглашение получит основной гость")}</span>{guest.error && <small className="error-text">Будет пропущен</small>}</li>)}</ul>
-      <div className="modal-actions"><button type="button" className="secondary-button" disabled={invitationBusy} onClick={() => setInvitationDialog(null)}>Вернуться к выбору</button><button type="button" className="primary-button" disabled={invitationBusy || invitationDialog.preview.emailCount + invitationDialog.preview.companionCount === 0} onClick={() => void sendInvitations()}>{invitationBusy ? <StatusProgress /> : "Отправить"}</button></div>
+      <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setInvitationDialog(null)}>Вернуться к выбору</button><button type="button" className="primary-button" disabled={invitationDialog.preview.emailCount + invitationDialog.preview.companionCount === 0} onClick={() => void sendInvitations()}>Отправить</button></div>
     </Modal>}
     {isCompanionCountOpen && <dialog ref={companionCountDialogRef} className="guest-companion-count-dialog"
       aria-labelledby="guest-companion-count-title" aria-describedby="guest-companion-count-description"

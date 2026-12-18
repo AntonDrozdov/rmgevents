@@ -10,6 +10,7 @@ export interface InvitationPreview {
 export interface InvitationSendResult { sentCount: number; companionCount: number; errors: string[]; }
 export interface InvitationTicket { guestId: number; name: string; }
 export interface InvitationPageData {
+  email?: string | null; phone?: string | null;
   surname?: string | null; firstName?: string | null; patronymic?: string | null;
   eventName: string; name: string; status: string; template: InvitationTemplate;
   consentDocumentId: number; ticketSent: boolean; tickets: InvitationTicket[];
@@ -18,6 +19,7 @@ export interface InvitationPageData {
 export interface InvitationResponse { registered: boolean; ticketSent: boolean; deliveryError: string | null; tickets: InvitationTicket[]; }
 export interface ConsentDocument { id: number; fileName: string; createdAt: string; }
 export interface GuestMailAttempt {
+  initiatedByUserId?: number | null; initiatedByName?: string | null;
   id: number; mailType: string; recipientEmail: string; startedAt: string; completedAt: string | null;
   status: string; errorCode: string | null; errorMessage: string | null; retryOfId: number | null;
   attachments: Array<{ ticketId: number; eventGuestId: number }>;

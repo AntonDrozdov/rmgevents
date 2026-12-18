@@ -96,28 +96,31 @@ public sealed class PasswordSetupService(
     {
         if (!ValidToken(token)) return false;
         var hash = HashToken(token);
-        var now = DateTimeOffset.UtcNow;
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            var setupToken = await db.PasswordSetupTokens.AsNoTracking()
+                .Include(x => x.Login)
+                .SingleOrDefaultAsync(x => x.TokenHash == hash, cancellationToken);
+            if (setupToken is null || setupToken.UsedAt.HasValue || setupToken.InvalidatedAt.HasValue || setupToken.ExpiresAt <= now)
+                return false;
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var setupToken = await db.PasswordSetupTokens
-            .Include(x => x.Login)
-            .SingleOrDefaultAsync(x => x.TokenHash == hash, cancellationToken);
-        if (setupToken is null || setupToken.UsedAt.HasValue || setupToken.InvalidatedAt.HasValue || setupToken.ExpiresAt <= now)
-            return false;
+            var claimed = await db.PasswordSetupTokens
+                .Where(x => x.Id == setupToken.Id && x.UsedAt == null && x.InvalidatedAt == null && x.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UsedAt, now), cancellationToken);
+            if (claimed != 1) return false;
 
-        var claimed = await db.PasswordSetupTokens
-            .Where(x => x.Id == setupToken.Id && x.UsedAt == null && x.InvalidatedAt == null && x.ExpiresAt > now)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UsedAt, now), cancellationToken);
-        if (claimed != 1) return false;
-
-        setupToken.Login.PasswordHash = passwordHasher.HashPassword(setupToken.Login, newPassword);
-        setupToken.Login.MustChangePassword = false;
-        await db.PasswordSetupTokens
-            .Where(x => x.LoginId == setupToken.LoginId && x.Id != setupToken.Id && x.UsedAt == null && x.InvalidatedAt == null)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.InvalidatedAt, now), cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return true;
+            var passwordHash = passwordHasher.HashPassword(setupToken.Login, newPassword);
+            await db.Logins.Where(x => x.Id == setupToken.LoginId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.PasswordHash, passwordHash)
+                    .SetProperty(x => x.MustChangePassword, false), cancellationToken);
+            await db.PasswordSetupTokens
+                .Where(x => x.LoginId == setupToken.LoginId && x.Id != setupToken.Id && x.UsedAt == null && x.InvalidatedAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.InvalidatedAt, now), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return true;
+        });
     }
 
     private string PublicBaseUrl()

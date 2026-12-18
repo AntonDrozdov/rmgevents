@@ -95,6 +95,7 @@ public static class InvitationChecks
         await Denied(() => service.GetPageAsync(code), "resending an invited letter invalidates the previous personal link");
         code = Code("main@example.test");
         var page = await service.GetPageAsync(code);
+        check(page.Email == "main@example.test" && page.Phone == main.Phone, "invitation page exposes the guest contacts for editing");
         check(page.Status == "invited" && main.Status == "invited", "reading invitation page never changes the guest response");
         await Denied(() => service.GetPageAsync("broken"), "malformed invitation code is rejected");
         await Denied(() => service.GetPageAsync(new string('0', 64)), "unknown invitation code is rejected");
@@ -103,6 +104,8 @@ public static class InvitationChecks
         await Denied(() => service.AcceptAsync(code, new string('a', 256), true), "overlong invitation name is rejected");
         await Denied(() => service.AcceptAsync(code, "Name\nInjected", true), "control characters in invitation name are rejected");
         check(main.Status == "invited" && main.Name == "Original guest", "invalid registration never overwrites guest data");
+        await Denied(() => service.AcceptAsync(code, "New name", true, email: "bad-address"), "registration rejects an invalid email before changing contacts");
+        await Denied(() => service.AcceptAsync(code, "New name", true, phone: new string('1', 21)), "registration rejects phone numbers longer than the storage limit");
         var updatedConsent = new ConsentDocument { EventId = null, FileName = "new-consent.pdf", Data = "%PDF-1.4\n%%EOF"u8.ToArray(), CreatedAt = DateTimeOffset.UtcNow };
         db.ConsentDocuments.Add(updatedConsent);
         await db.SaveChangesAsync();
@@ -117,11 +120,14 @@ public static class InvitationChecks
                 && await observer.Guests.AnyAsync(x => x.Id == main.Id && x.Status == "invitation_accepted"),
                 "registration and all family PDFs are committed and visible to another connection before SMTP starts");
         };
-        var accepted = await service.AcceptAsync(code, "  Новое ФИО гостя  ", true);
+        var accepted = await service.AcceptAsync(code, "  Новое ФИО гостя  ", true, email: " updated@example.test ", phone: " +79991234567 ");
         smtp.BeforeTicketSend = null;
         check(await db.GuestTickets.AsNoTracking().CountAsync(x => x.GuestId == main.Id || x.GuestId == noEmail.Id) == 2,
             "failed SMTP never rolls back saved PDFs before registration response or first download");
         main = await db.Guests.SingleAsync(x => x.Id == main.Id);
+        check(main.Email == "updated@example.test" && main.Phone == "+79991234567" && main.InvitationEmail == "updated@example.test",
+            "registration saves normalized contacts and updates the ticket delivery address");
+        check((await service.GetPageAsync(code)).Email == "updated@example.test", "the original personal link stays valid after the guest changes their email");
         check(accepted.Registered && !accepted.TicketSent && accepted.DeliveryError is not null && main.Status == "invitation_accepted",
             "ticket SMTP failure preserves successful guest registration");
         var failedAttempt = await db.GuestMailAttempts.Include(x => x.Attachments).SingleAsync(x => x.GuestId == main.Id && x.MailType == "tickets");
@@ -138,7 +144,7 @@ public static class InvitationChecks
         var ticketMessage = smtp.Messages.Last();
         check(await db.GuestMailAttempts.AnyAsync(x => x.GuestId == main.Id && x.MailType == "tickets" && x.Status == "accepted" && x.RetryOfId == failedAttempt.Id),
             "retry creates a new journal entry linked to the failed attempt instead of overwriting history");
-        check(retried.TicketSent && ticketMessage.Email == "main@example.test" && ticketMessage.Files.Count == 2,
+        check(retried.TicketSent && ticketMessage.Email == "updated@example.test" && ticketMessage.Files.Count == 2,
             "ticket retry sends the main guest and selected email-less companion PDFs together");
         check(ticketMessage.Files.Single(x => x.Name == $"invitation-{main.Id}.pdf").Data.SequenceEqual(pdf), "emailed invitation and downloaded invitation are the exact same PDF");
         var messagesBeforeRepeat = smtp.Messages.Count;

@@ -7,6 +7,6 @@ export const GuestQrCode: React.FC<{ guest: GuestDto; compact?: boolean; small?:
   useEffect(() => { let active = true; guestQrDataUrl(guest).then(value => { if (active) setImage(value); }); return () => { active = false; }; }, [guest]);
   return <div className={`guest-qr-code${compact ? " compact" : ""}${small ? " small" : ""}`}>
     {image ? <img src={image} alt={`QR-код гостя ${guest.name}`} /> : <span>Генерация QR-кода…</span>}
-    {!compact && <button type="button" className="secondary-button" onClick={() => void downloadGuestQrPdf(guest)}>Скачать QR</button>}
+    {!compact && <button type="button" className={small ? "primary-button" : "secondary-button"} onClick={() => void downloadGuestQrPdf(guest)}>Скачать QR</button>}
   </div>;
 };

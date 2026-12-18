@@ -437,8 +437,8 @@ class ApiClient {
   async getInvitationPage(code: string): Promise<InvitationPageData> {
     return (await this.client.get(`/public/invitations/${encodeURIComponent(code)}`)).data;
   }
-  async acceptInvitation(code: string, name: string, consent: boolean, consentDocumentId: number, nameParts?: import("../types").GuestNameParts): Promise<InvitationResponse> {
-    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/accept`, { name, consent, consentDocumentId, nameParts }, { timeout: 0 })).data;
+  async acceptInvitation(code: string, name: string, consent: boolean, consentDocumentId: number, nameParts?: import("../types").GuestNameParts, email?: string, phone?: string): Promise<InvitationResponse> {
+    return (await this.client.post(`/public/invitations/${encodeURIComponent(code)}/accept`, { name, consent, consentDocumentId, nameParts, email, phone }, { timeout: 0 })).data;
   }
   async declineInvitation(code: string) { await this.client.post(`/public/invitations/${encodeURIComponent(code)}/decline`); }
   async retryInvitationTickets(code: string): Promise<InvitationResponse> {

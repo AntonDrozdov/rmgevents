@@ -142,7 +142,12 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
                         files.Add(new(image.FileName, image.ContentType, image.Data, "invitation-background"));
                         background = "background-image:url('cid:invitation-background');background-size:cover;background-position:center;";
                     }
-                    var html = $"<html><body><div style=\"max-width:640px;margin:auto;padding:40px;{background}\"><div style=\"padding:24px;background:#ffffffed;color:{emailTemplate.TextColor};font-size:{emailTemplate.FontSize}px\">{WebUtility.HtmlEncode(text).Replace("\n", "<br>")}<p><a style=\"display:inline-block;padding:12px 20px;background:#292962;color:white;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url)}\">Принять</a> <a style=\"display:inline-block;padding:12px 20px;background:#eee;color:#222;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url + "?action=decline")}\">Отклонить</a></p></div></div></body></html>";
+                    var textParts = emailTemplate.Text.Split("{eventName}", 2, StringSplitOptions.None);
+                    var introduction = textParts[0].TrimEnd(' ', '\r', '\n', '«', '“', '"');
+                    var conclusion = textParts.Length > 1 ? textParts[1].TrimStart(' ', '\r', '\n', '»', '”', '"').Replace("{eventName}", eventName) : "";
+                    var headingHtml = $"<div style=\"font-size:{Math.Min(emailTemplate.FontSize, 24)}px;white-space:pre-line\">{WebUtility.HtmlEncode(introduction).Replace("\n", "<br>")}</div><div style=\"margin-top:12px;font-size:{Math.Max(emailTemplate.FontSize * 1.2, 24)}px;font-weight:1000;text-shadow:.4px 0 currentColor,-.4px 0 currentColor\">{WebUtility.HtmlEncode(eventName)}</div>";
+                    if (!string.IsNullOrEmpty(conclusion)) headingHtml += $"<div style=\"margin-top:12px\">{WebUtility.HtmlEncode(conclusion).Replace("\n", "<br>")}</div>";
+                    var html = $"<html><body style=\"font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,&#39;Segoe UI&#39;,sans-serif\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"720\" height=\"640\" align=\"center\" style=\"width:100%;max-width:720px;height:640px;margin:auto;{background}\"><tr><td align=\"center\" valign=\"middle\" style=\"padding:40px\"><div style=\"padding:48px;border-radius:20px;background:rgba(255,255,255,.97);box-shadow:0 16px 60px #15264124;text-align:center;color:{emailTemplate.TextColor};font-size:{emailTemplate.FontSize}px;line-height:1.5;overflow-wrap:anywhere\">{headingHtml}<p style=\"text-align:center;margin:20px 0 0\"><a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#292962;color:white;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url)}\">Принять</a> <a style=\"display:inline-block;min-width:140px;padding:12px 24px;margin:4px;text-align:center;line-height:1.5;border-radius:6px;background:#eee;color:#222;text-decoration:none\" href=\"{WebUtility.HtmlEncode(url + "?action=decline")}\">Отклонить</a></p></div></td></tr></table></body></html>";
                     await new GuestMailDelivery(db, mail).SendAsync(guest.Id, actor.Id, "invitation", guest.Email!.Trim(), $"Приглашение на мероприятие «{eventName}»", $"{text}\nПринять: {url}\nОтклонить: {url}?action=decline", html, files, [], ct);
                     if (!guest.ParentGuestId.HasValue && guest.Status != "invited")
                     {
@@ -233,15 +238,21 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
         var documentId = await db.ConsentDocuments.Where(x => x.EventId == null).OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync() ?? snapshot.ConsentDocumentId;
         return new(guest.Event!.Name, guest.Name, guest.Status, snapshot.Template, documentId, sent, tickets,
             guest.ConsentAcceptedAt is null || guest.ConsentDocumentId != documentId,
-            guest.Person.Surname, guest.Person.FirstName, guest.Person.Patronymic);
+            guest.Person.Surname, guest.Person.FirstName, guest.Person.Patronymic, guest.Email, guest.Phone);
     }
     public async Task<ConsentDocument> GetConsentAsync(string code)
     {
         var page = await GetPageAsync(code);
         return await db.ConsentDocuments.AsNoTracking().SingleAsync(x => x.Id == page.ConsentDocumentId);
     }
-    public async Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null, GuestNameParts? nameParts = null)
+    public async Task<InvitationResponse> AcceptAsync(string code, string name, bool consent, CancellationToken ct = default, long? consentDocumentId = null, GuestNameParts? nameParts = null, string? email = null, string? phone = null)
     {
+        email = email?.Trim();
+        phone = phone?.Trim();
+        if (email is not null && (email.Length > 255 || !ValidEmail(email)))
+            throw new InvalidOperationException("Укажите корректный email.");
+        if (phone is not null && (phone.Length > 20 || phone.Any(char.IsControl)))
+            throw new InvalidOperationException("Телефон должен содержать не более 20 символов без управляющих символов.");
         if (nameParts is not null)
         {
             if (string.IsNullOrWhiteSpace(nameParts.Surname) || string.IsNullOrWhiteSpace(nameParts.FirstName))
@@ -271,6 +282,12 @@ public sealed class InvitationService(ApplicationDbContext db, PlacementService 
             }
             if (nameParts is null) guest.Name = name;
             else guest.Person.SetName(nameParts);
+            if (email is not null)
+            {
+                guest.Email = email;
+                guest.InvitationEmail = email;
+            }
+            if (phone is not null) guest.Phone = string.IsNullOrEmpty(phone) ? null : phone;
             guest.Status = "invitation_accepted"; guest.InvitationResponseAt = DateTimeOffset.UtcNow;
             Audit(guest, "invitation_accepted", null, name, "Гость принял приглашение и дал согласие на обработку персональных данных");
             // Commit the complete downloadable bundle together with registration, before SMTP.

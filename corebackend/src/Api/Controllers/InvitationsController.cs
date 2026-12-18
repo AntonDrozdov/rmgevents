@@ -45,7 +45,7 @@ public sealed class InvitationsController(IInvitationService invitations, Applic
     }
 }
 
-public sealed record AcceptInvitationRequest(string Name, bool Consent, long? ConsentDocumentId = null, Application.Entities.GuestNameParts? NameParts = null);
+public sealed record AcceptInvitationRequest(string Name, bool Consent, long? ConsentDocumentId = null, Application.Entities.GuestNameParts? NameParts = null, string? Email = null, string? Phone = null);
 
 [ApiController, AllowAnonymous, EnableRateLimiting("public-invitations"), Route("api/public/invitations/{code}")]
 public sealed class PublicInvitationsController(IInvitationService invitations, ApplicationDbContext db) : ControllerBase
@@ -64,7 +64,7 @@ public sealed class PublicInvitationsController(IInvitationService invitations, 
         var page = await invitations.GetPageAsync(code);
         if (page.ConsentRequired && request.ConsentDocumentId != page.ConsentDocumentId)
             return BadRequest(new { message = "Подтвердите согласие с актуальной версией документа. Обновите страницу." });
-        return Ok(await invitations.AcceptAsync(code, request.Name, request.Consent, consentDocumentId: request.ConsentDocumentId, nameParts: request.NameParts));
+        return Ok(await invitations.AcceptAsync(code, request.Name, request.Consent, consentDocumentId: request.ConsentDocumentId, nameParts: request.NameParts, email: request.Email, phone: request.Phone));
     });
     [HttpPost("decline")] public Task<IActionResult> Decline(string code) => Execute(async () => { await invitations.DeclineAsync(code); return NoContent(); });
     [HttpPost("retry-tickets")] public Task<IActionResult> Retry(string code) => Execute(async () => Ok(await invitations.RetryTicketsAsync(code)));
